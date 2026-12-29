@@ -1,0 +1,27 @@
+# ComfyUI already brings torch, numpy, transformers and aiohttp; they are left alone.
+accelerate
+diffusers
+einops
+huggingface_hub
+imageio-ffmpeg
+omegaconf
+pydantic
+safetensors
+soundfile
+triton-windows; platform_system == "Windows"
+# needed by FlashInfer, which the setup unpacks into its own folder
+apache-tvm-ffi>=0.1.11,<0.2
+click
+cuda-python>=12.0
+cuda-tile>=1.4.0
+filelock
+ninja
+nvidia-cudnn-frontend>=1.34.0
+nvidia-cutlass-dsl[cu13]>=4.8.0
+nvidia-ml-py
+packaging>=24.2
+portalocker[win32]>=4.4.2
+requests
+rich>=13
+tabulate
+tqdm

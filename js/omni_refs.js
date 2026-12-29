@@ -1,0 +1,334 @@
+// Reference board for "MAGI-2 SM120 Omni Prompt + References": drop files in, they become ref_1, ref_2, ...
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const TILE_W = 148, TILE_H = 196, GAP = 8, HEAD = 34, EMPTY_H = 150, MAX_ROWS = 3;
+const EDGE = 20; // the classic canvas keeps 10 px free above and below a widget
+const EXT = {
+    image: /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i,
+    video: /\.(mp4|mov|webm|mkv|avi|m4v)$/i,
+    audio: /\.(wav|mp3|flac|ogg|m4a|aac|opus)$/i,
+};
+const WORDS = { image: ["picture", "pictures"], video: ["video", "videos"], audio: ["sound", "sounds"] };
+
+const CSS = `
+.m2r{display:flex;flex-direction:column;height:100%;box-sizing:border-box;font:12px/1.35 Inter,system-ui,sans-serif;color:#dcd8e8;
+  background:#17141f;border:1px solid #3a3350;border-radius:8px;overflow:hidden}
+.m2r.over{border-color:#a78bfa;background:#1f1a2e}
+.m2r-head{display:flex;align-items:center;gap:6px;height:${HEAD}px;flex:none;padding:0 6px 0 10px;box-sizing:border-box;border-bottom:1px solid #2b2540}
+.m2r-info{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#a49dbb}
+.m2r-info.bad{color:#ff9c8f}
+.m2r button{font:inherit;color:#e6e1f5;background:#2c2542;border:1px solid #463b68;border-radius:6px;padding:3px 9px;cursor:pointer}
+.m2r button:hover{background:#3b3159}
+.m2r button.main{background:#6d4fd0;border-color:#8468e0;color:#fff}
+.m2r button.main:hover{background:#7d60e0}
+.m2r-grid{flex:1;min-height:0;overflow-y:auto;padding:${GAP}px;box-sizing:border-box;display:grid;gap:${GAP}px;
+  grid-template-columns:repeat(auto-fill,minmax(${TILE_W - 12}px,1fr));grid-auto-rows:${TILE_H}px;align-content:start}
+.m2r-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;margin:${GAP}px;cursor:pointer;
+  border:1.5px dashed #4a3f6e;border-radius:8px;color:#a49dbb;text-align:center}
+.m2r-empty b{color:#e6e1f5;font-weight:600;font-size:13px}
+.m2r-tile{--k:#5aa9ff;display:flex;flex-direction:column;background:#211c30;border:1px solid #352d4e;border-radius:8px;overflow:hidden;min-width:0}
+.m2r-tile.video{--k:#f0a94a}.m2r-tile.audio{--k:#4fc78e}
+.m2r-tile.drag{opacity:.35}.m2r-tile.target{outline:2px solid #a78bfa}
+.m2r-pic{position:relative;flex:1;min-height:0;background:#0e0c14;cursor:grab}
+.m2r-pic img,.m2r-pic video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.m2r-wave{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30px;color:var(--k)}
+.m2r-tile .m2r-tag{position:absolute;left:5px;top:5px;padding:1px 7px;border:0;border-radius:5px;background:var(--k);color:#14101f;font-weight:700}
+.m2r-tile .m2r-x,.m2r-tile .m2r-snd{position:absolute;top:5px;padding:1px 6px;border:0;background:#0e0c14cc}
+.m2r-tile .m2r-x{right:5px}.m2r-tile .m2r-snd{right:32px}
+.m2r-name{padding:3px 7px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8f88a6;font-size:10.5px}
+.m2r-tile select,.m2r-tile input{font:inherit;color:#e6e1f5;background:#17141f;border:1px solid #352d4e;border-radius:5px;margin:3px 5px 0;padding:2px 5px;min-width:0;height:23px;box-sizing:border-box}
+.m2r-tile input{margin-bottom:5px}
+.m2r-model{padding:7px 9px;gap:3px;justify-content:flex-start}
+.m2r-line{display:flex;gap:7px;min-width:0}.m2r-line i{font-style:normal;width:11px;flex:none;text-align:center;color:#a49dbb}
+.m2r-line span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m2r-line.folder{color:#a49dbb}.m2r-line.ok i{color:#4fc78e}.m2r-line.missing,.m2r-line.bad{color:#ff9c8f}.m2r-line.missing i,.m2r-line.bad i{color:#ff9c8f}
+.m2r-line.bad span{white-space:normal}.m2r-line.optional i{color:#f0a94a}
+.m2r-text{flex:1;min-height:0;margin:0;padding:10px;overflow:auto;white-space:pre-wrap;user-select:text;color:#e6e1f5;font:11.5px/1.45 ui-monospace,Consolas,monospace}
+`;
+
+function el(tag, cls, props = {}, ...kids) {
+    const e = Object.assign(document.createElement(tag), props);
+    if (cls) e.className = cls;
+    e.append(...kids);
+    return e;
+}
+
+const kindOf = (file) => {
+    const m = String(file.type || "").split("/")[0];
+    return ["image", "video", "audio"].find((k) => EXT[k].test(file.name)) || (EXT[m] ? m : null);
+};
+
+function viewUrl(path) {
+    const i = path.lastIndexOf("/");
+    const q = new URLSearchParams({ filename: path.slice(i + 1), subfolder: i < 0 ? "" : path.slice(0, i), type: "input" });
+    return api.apiURL(`/view?${q}`);
+}
+
+function makeBoard(node, inputName, inputData) {
+    const { roles, limits } = inputData[1];
+    let refs = [], busy = "", problem = "", showing = null, dragged = -1;
+    const root = el("div", "m2r");
+    const info = el("span", "m2r-info");
+    const look = el("button", "", { textContent: "Final prompt", title: "See exactly what the model will be sent" });
+    const add = el("button", "main", { textContent: "+ Add files" });
+    const picker = el("input", "", { type: "file", multiple: true, accept: "image/*,video/*,audio/*,.mkv" });
+    picker.style.display = "none";
+    const body = el("div");
+    body.style.cssText = "flex:1;min-height:0;display:flex;flex-direction:column";
+    root.append(el("div", "m2r-head", {}, info, look, add), body, picker);
+
+    const promptWidget = () => node.widgets?.find((w) => w.name === "prompt");
+    const columns = () => Math.max(1, Math.floor((node.size[0] - 30 - GAP) / (TILE_W - 12 + GAP)));
+    const height = () => {
+        if (!refs.length) return HEAD + EMPTY_H + EDGE;
+        const rows = Math.min(MAX_ROWS, Math.ceil(refs.length / columns()));
+        return HEAD + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
+    };
+
+    function mentions() {
+        const found = String(promptWidget()?.value ?? "").match(/\bref_(\d+|\?)/g) || [];
+        return [...new Set(found)].filter((m) => { const n = m.slice(4); return n === "?" || +n < 1 || +n > refs.length; });
+    }
+
+    function status() {
+        const wrong = mentions();
+        const count = ["image", "video", "audio"].map((k) => [refs.filter((r) => r.kind === k).length, k]).filter(([n]) => n)
+            .map(([n, k]) => `${n} ${WORDS[k][n === 1 ? 0 : 1]}`).join(", ");
+        const text = busy || problem || (wrong.length ? `Prompt mentions ${wrong.join(", ")}: not on the board` : count || "No references yet");
+        info.textContent = info.title = text;
+        info.classList.toggle("bad", !busy && Boolean(problem || wrong.length));
+    }
+
+    // Moving or removing a reference changes the slot numbers: the prompt follows.
+    function rearrange(next) {
+        const slot = new Map(refs.map((r, i) => [i + 1, next.indexOf(r) + 1]));
+        const w = promptWidget();
+        if (w && typeof w.value === "string") {
+            const text = w.value.replace(/\bref_(\d+)\b/g, (all, n) => (slot.has(+n) ? `ref_${slot.get(+n) || "?"}` : all));
+            if (text !== w.value) w.value = text;
+        }
+        setRefs(next);
+    }
+
+    function setRefs(next) {
+        const before = height();
+        refs = next;
+        problem = "";
+        showing = null;
+        draw();
+        const grow = height() - before;
+        if (grow) node.setSize([node.size[0], Math.max(node.computeSize()[1], node.size[1] + grow)]);
+        changed();
+    }
+
+    function changed() {
+        status();
+        node.graph?.setDirtyCanvas(true, true);
+        app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    }
+
+    function insertMention(n) {
+        const w = promptWidget(), box = w?.inputEl || w?.element;
+        if (!w) return;
+        const at = box?.selectionStart ?? w.value.length, end = box?.selectionEnd ?? at;
+        const pad = at && !/\s/.test(w.value[at - 1]) ? " " : "";
+        w.value = `${w.value.slice(0, at)}${pad}ref_${n}${w.value.slice(end)}`;
+        box?.focus?.();
+        box?.setSelectionRange?.(at + pad.length + `ref_${n}`.length, at + pad.length + `ref_${n}`.length);
+        changed();
+    }
+
+    function tile(r, i) {
+        const url = viewUrl(r.file), t = el("div", `m2r-tile ${r.kind}`), pic = el("div", "m2r-pic", { draggable: true });
+        if (r.kind === "image") pic.append(el("img", "", { src: url, loading: "lazy", draggable: false }));
+        else if (r.kind === "video") pic.append(el("video", "", { src: `${url}#t=0.1`, muted: true, preload: "metadata" }));
+        else pic.append(el("div", "m2r-wave", { textContent: "♪" }));
+        pic.append(el("button", "m2r-tag", { textContent: `ref_${i + 1}`, title: "Put this name in the prompt", onclick: () => insertMention(i + 1) }));
+        if (r.kind === "video") {
+            pic.append(el("button", "m2r-snd", {
+                textContent: r.sound === false ? "🔇" : "🔊", title: "Use this video's own sound too",
+                onclick: () => { r.sound = r.sound === false; draw(); changed(); },
+            }));
+        }
+        pic.append(el("button", "m2r-x", { textContent: "✕", title: "Remove", onclick: () => rearrange(refs.filter((x) => x !== r)) }));
+        pic.addEventListener("dragstart", (e) => { dragged = i; t.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/magi2-ref", String(i)); });
+        pic.addEventListener("dragend", () => { dragged = -1; t.classList.remove("drag"); });
+        t.addEventListener("dragover", (e) => { if (dragged >= 0 && dragged !== i) { e.preventDefault(); t.classList.add("target"); } });
+        t.addEventListener("dragleave", () => t.classList.remove("target"));
+        t.addEventListener("drop", (e) => {
+            if (dragged < 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const next = refs.slice(), [moved] = next.splice(dragged, 1);
+            next.splice(i, 0, moved);
+            dragged = -1;
+            rearrange(next);
+        });
+        const role = el("select", "", { title: "What the model should take from it" }, ...roles[r.kind].map((x) => el("option", "", { value: x, textContent: x })));
+        role.value = r.role;
+        role.onchange = () => { r.role = role.value; changed(); };
+        const note = el("input", "", { value: r.note || "", placeholder: "Note (optional)", title: "Added to this reference's line in the prompt" });
+        note.oninput = () => { r.note = note.value; };
+        note.onchange = changed;
+        const name = r.file.slice(r.file.lastIndexOf("/") + 1);
+        t.append(pic, el("div", "m2r-name", { textContent: name, title: name }), role, note);
+        return t;
+    }
+
+    function draw() {
+        look.textContent = showing === null ? "Final prompt" : "Back";
+        if (showing !== null) body.replaceChildren(el("pre", "m2r-text", { textContent: showing }));
+        else if (refs.length) body.replaceChildren(el("div", "m2r-grid", {}, ...refs.map(tile)));
+        else {
+            body.replaceChildren(el("div", "m2r-empty", { onclick: () => picker.click() },
+                el("b", "", { textContent: "Drop pictures, videos or sounds here" }),
+                el("span", "", { textContent: `Up to ${limits.image} pictures, ${limits.video} videos and ${limits.audio} sounds` })));
+        }
+        status();
+    }
+
+    async function addFiles(files) {
+        const list = [...files], fresh = [], failed = [];
+        for (const [i, f] of list.entries()) {
+            const kind = kindOf(f);
+            if (!kind) { failed.push(`${f.name}: not a picture, video or sound`); continue; }
+            if ([...refs, ...fresh].filter((r) => r.kind === kind).length >= limits[kind]) { failed.push(`${f.name}: ${limits[kind]} ${WORDS[kind][1]} is the limit`); continue; }
+            busy = `Adding ${i + 1} of ${list.length}...`;
+            status();
+            try {
+                const form = new FormData();
+                form.append("image", f, f.name);
+                form.append("subfolder", "magi2_refs");
+                form.append("type", "input");
+                const res = await api.fetchApi("/upload/image", { method: "POST", body: form });
+                if (!res.ok) throw new Error(`upload failed (${res.status})`);
+                const got = await res.json();
+                const first = kind === "image" && ![...refs, ...fresh].some((r) => r.kind === "image");
+                fresh.push({ file: got.subfolder ? `${got.subfolder}/${got.name}` : got.name, kind, role: first ? "Character" : roles[kind][0], note: "" });
+            } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+        }
+        busy = "";
+        if (fresh.length) setRefs([...refs, ...fresh]);
+        problem = failed.length ? failed[0] + (failed.length > 1 ? ` (+${failed.length - 1} more)` : "") : "";
+        status();
+    }
+
+    add.onclick = () => picker.click();
+    picker.onchange = () => { addFiles(picker.files); picker.value = ""; };
+    look.onclick = async () => {
+        if (showing !== null) { showing = null; draw(); return; }
+        try {
+            const res = await api.fetchApi("/magi2_sm120/compose", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: promptWidget()?.value ?? "", refs }) });
+            const got = await res.json();
+            if (!res.ok) throw new Error(got.error || res.status);
+            showing = got.text || "(empty prompt)";
+        } catch (e) { problem = String(e.message || e); }
+        draw();
+    };
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+    root.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); root.classList.add("over"); } });
+    root.addEventListener("dragleave", (e) => { if (!root.contains(e.relatedTarget)) root.classList.remove("over"); });
+    root.addEventListener("drop", (e) => {
+        root.classList.remove("over");
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation(); // or ComfyUI opens the file as a workflow
+        addFiles(e.dataTransfer.files);
+    });
+
+    const widget = node.addDOMWidget(inputName, "MAGI2_REFBOARD", root, {
+        getValue: () => JSON.stringify(refs),
+        setValue: (v) => {
+            try { const got = typeof v === "string" ? JSON.parse(v || "[]") : v; refs = Array.isArray(got) ? got : []; } catch { refs = []; }
+            showing = null;
+            draw();
+        },
+        getMinHeight: height,
+        getMaxHeight: height,
+    });
+    setTimeout(() => {
+        const w = promptWidget(), box = w?.inputEl || w?.element;
+        box?.addEventListener?.("input", status);
+        status();
+    }, 0);
+    draw();
+    return { widget, minWidth: 480, minHeight: height() };
+}
+
+// The loader says in plain words what it found, and what to do when something is missing.
+const LABELS = { c_root: "Model folder", d_root: "Second SSD folder", ssds: "SSDs", drives: "Own folder list", non_exp_fp8: "FP8 (saves RAM)", lora_path: "LoRA file", lora_strength: "LoRA strength" };
+function modelStatus(node) {
+    const box = el("div", "m2r m2r-model"), named = (n) => node.widgets?.find((w) => w.name === n);
+    for (const [name, label] of Object.entries(LABELS)) { const w = named(name); if (w) w.label = label; }
+    let turn = 0, timer = 0;
+    const line = (mark, cls, text) => el("div", `m2r-line ${cls}`, { title: text }, el("i", "", { textContent: mark }), el("span", "", { textContent: text }));
+    async function look() {
+        const mine = ++turn, ask = Object.fromEntries(["c_root", "d_root", "drives", "ssds"].map((n) => [n, String(named(n)?.value ?? "")]));
+        let got;
+        try {
+            const res = await api.fetchApi("/magi2_sm120/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask) });
+            if (!res.ok) throw new Error();
+            got = await res.json();
+        } catch { got = null; }
+        if (mine !== turn) return;
+        if (!got) { box.replaceChildren(line("!", "bad", "Restart ComfyUI to finish the update of this pack")); return; }
+        const rows = [line("▸", "folder", `${ask.c_root.trim() ? "" : "Automatic: "}${got.folder}`)];
+        if (got.second) rows.push(line("▸", "folder", `Second: ${got.second}`));
+        for (const p of got.parts) rows.push(line({ ok: "✓", missing: "✕", optional: "–" }[p.state], p.state, `${p.name}: ${p.text}`));
+        if (!got.ok) rows.push(line("→", "bad", got.hint || "Run setup_magi2.bat in the pack folder: it downloads what is missing and sets the folders"));
+        box.replaceChildren(...rows);
+        box.dataset.ok = String(got.ok);
+    }
+    const soon = () => { fold(); clearTimeout(timer); timer = setTimeout(look, 250); };
+    // With one SSD there is no second folder to ask for.
+    const fold = () => {
+        const second = named("d_root"), hide = named("ssds")?.value === "1 SSD";
+        if (!second || Boolean(second.hidden) === hide) return;
+        const before = node.computeSize()[1];
+        second.hidden = hide;
+        second.options = { ...second.options, hidden: hide };
+        node.setSize([node.size[0], node.size[1] + node.computeSize()[1] - before]);
+        node.graph?.setDirtyCanvas(true, true);
+    };
+    for (const n of ["c_root", "d_root", "drives", "ssds"]) {
+        const w = named(n), before = w?.callback;
+        if (w) w.callback = function (...a) { const r = before?.apply(this, a); soon(); return r; };
+    }
+    const configured = node.onConfigure;
+    node.onConfigure = function (...a) { const r = configured?.apply(this, a); soon(); return r; };
+    const tall = () => 194;
+    const w = node.addDOMWidget("model_status", "MAGI2_STATUS", box, { serialize: false, getValue: () => "", setValue: () => {}, getMinHeight: tall, getMaxHeight: tall });
+    w.serialize = false;
+    soon();
+}
+
+// The new node style folds "advanced" fields away by itself; the classic canvas shows them all, so fold them here.
+function foldAdvanced(node) {
+    const fields = (node.widgets || []).filter((w) => w.options?.advanced);
+    if (!fields.length || window.LiteGraph?.vueNodesMode) return;
+    const button = node.addWidget("button", "advanced", null, () => {
+        node.properties.show_advanced = !node.properties.show_advanced;
+        const before = node.computeSize()[1];
+        apply();
+        node.setSize([node.size[0], node.size[1] + node.computeSize()[1] - before]);
+        node.graph?.setDirtyCanvas(true, true);
+    }, { serialize: false });
+    button.serialize = false;
+    const apply = () => {
+        const open = Boolean(node.properties.show_advanced);
+        for (const w of fields) w.hidden = !open;
+        button.label = open ? "Hide advanced settings" : `Show ${fields.length} advanced settings`;
+    };
+    const configured = node.onConfigure;
+    node.onConfigure = function (...args) { const r = configured?.apply(this, args); apply(); return r; };
+    apply();
+    node.setSize([node.size[0], node.computeSize()[1]]);
+}
+
+app.registerExtension({
+    name: "MAGI2.SM120.OmniRefs",
+    init() { document.head.append(el("style", "", { textContent: CSS })); },
+    nodeCreated(node) { if (String(node.comfyClass || "").startsWith("Magi2SM120")) { if (node.comfyClass === "Magi2SM120Loader") modelStatus(node); foldAdvanced(node); } },
+    getCustomWidgets() { return { MAGI2_REFBOARD: makeBoard }; },
+});

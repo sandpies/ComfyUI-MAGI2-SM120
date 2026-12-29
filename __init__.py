@@ -1,0 +1,6 @@
+"""ComfyUI custom nodes for single-GPU RTX 5090 (SM120) MAGI-2 (482B NVFP4) streaming."""
+from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
+
+WEB_DIRECTORY = "./js"
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

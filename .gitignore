@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+paths.json
+/MAGI-2/
+*.pt
+*.safetensors
+*.log
+*.bak

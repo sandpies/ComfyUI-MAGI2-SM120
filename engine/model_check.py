@@ -1,0 +1,81 @@
+"""Is the model where the loader looks? One plain answer per part, and what to do when something is missing."""
+from __future__ import annotations
+
+import json
+import os
+
+LAYERS = range(2, 38)
+SSDS = ("auto", "1 SSD", "2 SSDs")
+
+
+def clean(path: str) -> str:
+    """A pasted folder: quotes off ("Copy as path"), and base/ or a file inside it still means the model folder."""
+    path = str(path or "").strip().strip("\"'").strip()
+    if not path:
+        return ""
+    path = os.path.normpath(os.path.expandvars(os.path.expanduser(path)))
+    if path.lower().endswith(".safetensors"):
+        path = os.path.dirname(path)
+    if os.path.basename(path).lower() == "base":
+        path = os.path.dirname(path)
+    return path
+
+
+def drive_list(first: str, second: str, drives: str = "") -> list[str]:
+    own = [d.strip().strip("\"'").strip() for d in str(drives or "").split(";")]
+    own = [os.path.normpath(d) for d in own if d]
+    if own:
+        return own
+    bases = [os.path.join(first, "base")]
+    if second and os.path.normcase(second) != os.path.normcase(first) and os.path.isdir(os.path.join(second, "base")):
+        bases.append(os.path.join(second, "base"))
+    return bases
+
+
+def _encoder_missing(folder: str) -> int:
+    try:
+        with open(os.path.join(folder, "model.safetensors.index.json"), encoding="utf-8") as f:
+            names = set(json.load(f)["weight_map"].values())
+    except (OSError, ValueError, KeyError):
+        return -1
+    return sum(not os.path.isfile(os.path.join(folder, n)) for n in names)
+
+
+def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", other: str = "") -> dict:
+    """{"folder", "second", "ok", "parts": [{"name", "state": ok | missing | optional, "text"}], "error", "hint"}"""
+    has = lambda *p: os.path.isfile(os.path.join(first, *p))
+    parts: list[dict] = []
+
+    def add(name, state, text):
+        parts.append({"name": name, "state": state, "text": text})
+
+    bases = drive_list(first, second, drives)
+    shard = lambda b, n: os.path.isfile(os.path.join(b, f"model-{n:05d}-of-00037.safetensors"))
+    layers = [[b for b in bases if shard(b, n)] for n in LAYERS]
+    found = sum(bool(x) for x in layers) + has("base", "model-00001-of-00037.safetensors")
+    where = f", on {len(bases)} SSDs" if len(bases) > 1 else ", on 1 SSD"
+    add("Video model", "ok" if found == 37 else "missing", f"{found} of 37 files{where}")
+    hint = ""
+    if not str(drives or "").strip():
+        if ssds == "2 SSDs" and len(bases) == 1:
+            typed = second and os.path.normcase(second) != os.path.normcase(first)
+            add("Second SSD", "missing", f"no base folder in {second}" if typed else "type its folder above, or choose 1 SSD")
+        elif found < 37 and ssds == "1 SSD":
+            both = drive_list(first, other)
+            if len(both) > 1 and all(any(shard(b, n) for b in both) for n in LAYERS):
+                hint = f"The other files are in {other}: choose 2 SSDs"
+    left = _encoder_missing(os.path.join(first, "text_encoder"))
+    add("Text encoder", "ok" if left == 0 else "missing", "found" if left == 0 else "not found" if left < 0 else f"{left} files missing")
+    picture = has("vae", "Wan2.2_VAE.pth") and has("turbo_vae", "config.json") and has("turbo_vae", "model.safetensors")
+    add("Picture decoders", "ok" if picture else "missing", "found" if picture else "not found")
+    sound = has("ear_vae", "pretrained_weight", "ear_vae_44k.pyt") and has("base", "audio_latent_stats.safetensors")
+    add("Sound decoder", "ok" if sound else "missing", "found" if sound else "not found")
+    fp8 = has("base", "non_exp_fp8.bin") and has("base", "non_exp_fp8.json")
+    add("FP8 pack", "ok" if fp8 else "optional", "found, saves 12 GB of RAM" if fp8 else "not made yet (run the setup)")
+    error = ""
+    gone = [p["name"].lower() for p in parts if p["state"] == "missing"]
+    if not os.path.isdir(first):
+        error = f"The model folder does not exist: {first}"
+    elif gone:
+        error = f"Not complete in {first}: {', '.join(gone)}" + (f". {hint}" if hint else "")
+    return {"folder": os.path.normpath(first), "second": os.path.normpath(second) if len(bases) > 1 and not str(drives or "").strip() else "", "ok": not error, "parts": parts, "error": error, "hint": hint}

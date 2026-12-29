@@ -1,0 +1,108 @@
+"""Every text a user sees when hovering a node. A field without one is caught by missing()."""
+from __future__ import annotations
+
+FIELDS = {
+    "engine": "From the Model node, or from the LoRA node behind it.",
+    "cond": "From the References & prompt node.",
+    # model
+    "c_root": "The folder that holds base, text_encoder, vae, turbo_vae and ear_vae. Leave it empty to use paths.json, or ComfyUI/models/magi2 if you have none.",
+    "ssds": "1 SSD: the whole model is in the model folder. 2 SSDs: it is split over two, which loads faster. auto: uses the second one when your setup has it.",
+    "d_root": "Only with 2 SSDs: the folder on the second one, with its own base folder. Empty = the one from the setup.",
+    "drives": "Only for unusual setups: your own list of folders with the model-000xx files, separated by ;  This replaces the two folders above for the video model.",
+    "non_exp_fp8": "Uses the smaller FP8 copy of the dense part and saves about 12 GB of RAM. auto: on when you have made it (setup_magi2.bat does it). With 64 GB of RAM, keep it on.",
+    "keep_frac": "How much of the picture each part looks at, from the second step on. 0.15 = the closest 15%. Higher is slower and may be more exact.",
+    "first_step_keep": "The same for the first step only, where the layout is decided. 0 = use dense_first_n instead.",
+    "dense_first_n": "This many first steps look at everything. Very slow at 720p. The first step follows first_step_keep unless that is 0.",
+    "chunk": "Pieces the dense layers work in. Lower it if you run out of GPU memory; the picture stays the same.",
+    "moe_chunk": "Pieces the expert layers work in. Lower it if you run out of GPU memory; the picture stays the same.",
+    "vram_cache_gib": "How many GB of the model stay on the GPU between steps. Lower it if you run out of GPU memory.",
+    "bounce_mib": "Transfer buffer between RAM and GPU, in MB. Leave it at 1280; 0 turns it off and is slower.",
+    "lora_path": "Full path to a LoRA file. The LoRA node is easier; use one or the other.",
+    "lora_strength": "Strength of the LoRA file above.",
+    # LoRA
+    "lora": "LoRAs in your model folder's loras folder, and files with 'magi' in the name from ComfyUI/models/loras. Press R after adding one.",
+    "strength": "1.0 is what the turbo LoRA was made for. Lower = weaker, 0 = off.",
+    # prompt
+    "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow.",
+    "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",
+    "text_encoder_dir": "Folder with Qwen3.5-27B. Empty = text_encoder in the model folder.",
+    "wan_vae_path": "The Wan2.2_VAE.pth file. Empty = the one in the model folder.",
+    "cache_dir": "Where finished prompts are kept, so the same prompt and references never need the text encoder twice. Empty = cond_cache in the model folder. Safe to clear.",
+    "ref_image_1": "A picture from another node. It becomes the first reference.",
+    "ref_image_2": "A second picture from another node.",
+    "ref_image_3": "A third picture from another node.",
+    "ref_image_4": "A fourth picture from another node.",
+    "ref_video_1": "Path to a video of 2 to 30 seconds. Its sound is used too.",
+    "ref_audio_1": "Path to a sound of 2 to 30 seconds.",
+    "extra_refs_json": 'More references as a list, for example [{"image_path": "C:/a.png"}, {"video_path": "C:/b.mp4"}].',
+    "cache_path": "A saved prompt file (cond_....pt) from the cond_cache folder. Only needed to load one by hand: the prompt node reuses them by itself.",
+    # samplers
+    "resolution": "720p is 1280 x 720 in 16:9. 540p is quicker and needs less memory.",
+    "aspect_ratio": "Shape of the video. 9:16 is upright, for phones.",
+    "seconds": "Length of the video. Longer means slower steps and more GPU memory; 5 is the tested length.",
+    "fps": "Frames per second. 25 is smooth, 12.5 is about twice as light.",
+    "seed": "Same seed and same settings = same video. A new seed gives a new take, and the prompt is not read again.",
+    "steps": "16 without a LoRA. With the turbo LoRA: 6, or 8 for the sharpest result. Never 4 at 720p: moving edges get ghosts.",
+    "fbc_v_thresh": "Skips a step when the picture hardly changed since the last one. Higher skips more: faster, less exact. 0 = never skip; keep 0 with the turbo LoRA.",
+    "fbc_a_thresh": "The same limit for the sound. A step is skipped only when picture and sound both hardly changed.",
+    "fbc_max_consec": "At most this many steps skipped in a row.",
+    "draft_steps": "Steps for the small first version. It decides the movement and makes all of the sound.",
+    "draft_scale": "Size of the small first version. 0.6 = 768 x 432 for 720p. Smaller is faster but loses detail in the movement.",
+    "full_steps": "Full-size steps that add the detail. 4 is the tested setting, 6 is sharper and slower.",
+    "start_t": "How freely the full-size part may redraw the small version. 0.92 is tested. Lower stays closer to it and is softer.",
+    "full_shift": "How the full-size steps are spread. Higher spends more of them early, on the big shapes.",
+    "hold": "How firmly each full-size step keeps the light and colour of the small version, one number per step. 1 = fully, 0 = free. The last number counts for any further steps.",
+    "hold_sigma": "How broad that light and colour is. Higher holds only the overall mood, lower also holds smaller shapes.",
+    "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
+}
+
+NODES = {
+    "Magi2SM120OmniEncode": "Your references and your prompt in one place. Up to 50 pictures, 10 videos and 10 sounds.",
+    "Magi2SM120Loader": "Points at the MAGI-2 model and shows what it found. The model loads when the video starts, and stays loaded for the next one.",
+    "Magi2SM120LoraLoader": "Adds a LoRA to the model. Put it between Model and the sampler. Bypass it (Ctrl+B) to render without.",
+    "Magi2SM120EncodeCond": "Prompt and references for pictures that come from other nodes. For your own files, References & prompt is easier.",
+    "Magi2SM120LoadCond": "Loads a saved prompt file by hand. The prompt node already reuses them by itself.",
+    "Magi2SM120Sampler": "Makes the video in one full-size pass. Use it with the turbo LoRA (6 to 8 steps), or without one at 16 steps.",
+    "Magi2SM120TwoStageSampler": "Makes a small version first, then redraws it at full size. The fast way without a LoRA.",
+}
+
+OUTPUTS = {
+    "engine": "Connect to the LoRA node or a sampler.",
+    "cond": "Connect to the sampler.",
+    "full_prompt": "The complete prompt that was sent, with the reference lines.",
+    "images": "The frames of the video.",
+    "audio": "The sound that belongs to it, in stereo.",
+    "fps": "Connect to Create Video, so the speed is right.",
+    "mp4_path": "Path of the extra MP4, if you asked for one.",
+}
+
+
+def _with_tips(original):
+    def input_types(cls):
+        spec = original.__func__(cls)
+        for section in ("required", "optional"):
+            for name, field in spec.get(section, {}).items():
+                options = dict(field[1]) if len(field) > 1 else {}
+                if name in FIELDS:
+                    options["tooltip"] = FIELDS[name]
+                spec[section][name] = (field[0], options)
+        return spec
+
+    return classmethod(input_types)
+
+
+def apply(classes: dict) -> None:
+    for key, cls in classes.items():
+        cls.INPUT_TYPES = _with_tips(cls.__dict__["INPUT_TYPES"])
+        cls.DESCRIPTION = NODES.get(key, "")
+        cls.OUTPUT_TOOLTIPS = tuple(OUTPUTS.get(name, "") for name in cls.RETURN_NAMES)
+
+
+def missing(classes: dict) -> list[str]:
+    out = []
+    for key, cls in classes.items():
+        spec = cls.INPUT_TYPES()
+        out += [f"{key}.{n}" for s in ("required", "optional") for n, f in spec.get(s, {}).items() if not f[1].get("tooltip")]
+        out += [f"{key} -> {n}" for n, tip in zip(cls.RETURN_NAMES, cls.OUTPUT_TOOLTIPS) if not tip]
+        out += [] if cls.DESCRIPTION else [key]
+    return out
