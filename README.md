@@ -37,6 +37,7 @@ There is no turbo workflow on purpose: in our first try at 720p (6 steps), the c
    ```powershell
    git clone https://github.com/sandpies/ComfyUI-MAGI2-SM120
    ```
+   The same pack is on Hugging Face: `git clone https://huggingface.co/sandpies/ComfyUI-MAGI2-SM120`
 2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It shows your drives, asks a few questions, tells you what it will do, and then does it: Sand AI's code, the Python packages, FlashInfer, the model and the FP8 pack. Stop it whenever you like; run it again and it goes on from there.
 3. Start ComfyUI, open a workflow from `workflows/`, drop your references on the board (or leave it empty for plain text-to-video) and queue. Go make tea. Not coffee: tea takes longer to steep.
 
