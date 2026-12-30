@@ -17,10 +17,11 @@ FROM_SOURCE = os.environ.get("MAGI2_TRITON", "") == "1"
 if FROM_SOURCE:
     import triton
     import triton.language as tl
+    from triton.language.extra import libdevice
 else:
-    triton = tl = None
+    triton = tl = libdevice = None
 
-_TYPES = {torch.bfloat16: "bf2", torch.float32: "fp4", torch.int32: "i4", torch.int64: "i8", torch.uint8: "u1"}
+_TYPES = {torch.bfloat16: "bf2", torch.float32: "fp4", torch.int32: "i4", torch.int64: "i8", torch.uint8: "u1", torch.int8: "i1", torch.float8_e4m3fn: "f1"}
 _CUDA = None
 _INDEX: dict | None = None
 
@@ -48,9 +49,56 @@ def source_print(fn) -> str:
 
 def describe(args, options: dict) -> tuple[str, list[bool]]:
     """What must match exactly, and which arguments are a multiple of 16 (a promise some compiled versions rely on)."""
-    kinds = [_TYPES[a.dtype] if isinstance(a, torch.Tensor) else "int" for a in args]
-    even = [(a.data_ptr() if isinstance(a, torch.Tensor) else int(a)) % 16 == 0 for a in args]
+    kinds = ["none" if a is None else _TYPES[a.dtype] if isinstance(a, torch.Tensor) else "int" for a in args]
+    even = [(a.data_ptr() if isinstance(a, torch.Tensor) else int(a)) % 16 == 0 for a in args if a is not None]
     return json.dumps([kinds, {k: options[k] for k in sorted(options)}]), even
+
+
+class Program:
+    """One compiled kernel whose arguments we lay out ourselves, as one block of bytes."""
+
+    def __init__(self, file: str, shared: int, threads: int):
+        with open(os.path.join(FOLDER, file), "rb") as f:
+            self.code = f.read()
+        self.file, self.shared, self.threads = file, shared, threads
+        self.module, self.function = ctypes.c_void_p(), ctypes.c_void_p()
+
+    def _load(self) -> None:
+        cu, count = _cuda(), ctypes.c_uint()
+        _check(cu.cuModuleLoadData(ctypes.byref(self.module), self.code), f"loading {self.file}")
+        _check(cu.cuModuleGetFunctionCount(ctypes.byref(count), self.module), "counting kernels")
+        found = (ctypes.c_void_p * count.value)()
+        _check(cu.cuModuleEnumerateFunctions(found, count, self.module), "listing kernels")
+        if count.value != 1:
+            raise RuntimeError(f"{self.file} holds {count.value} kernels, expected 1")
+        function = ctypes.c_void_p(found[0])
+        if self.shared > 48 * 1024:  # 8 = CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+            _check(cu.cuFuncSetAttribute(function, 8, self.shared), "asking for more shared memory")
+        self.function = function
+
+    def launch(self, grid, block: bytes) -> None:
+        if not self.function:
+            self._load()
+        data, size = ctypes.create_string_buffer(block, len(block)), ctypes.c_size_t(len(block))
+        extra = (ctypes.c_void_p * 5)(1, ctypes.addressof(data), 2, ctypes.addressof(size), 0)
+        stream = torch.cuda.current_stream().cuda_stream
+        _check(_cuda().cuLaunchKernel(self.function, *grid, self.threads, 1, 1, self.shared, stream, None, extra), f"starting {self.file}")
+
+
+def texture(address: int, kind: int, dims, strides, box, swizzle: int) -> bytes:
+    """A tensor map, made by the driver. kind: 0 bytes, 1 uint16, 9 bfloat16, 13 packed 4-bit; swizzle: 0, 2 (64 B), 3 (128 B)."""
+    n = len(dims)
+    room = ctypes.create_string_buffer(192)
+    at = (ctypes.addressof(room) + 63) // 64 * 64
+    _check(
+        _cuda().cuTensorMapEncodeTiled(
+            ctypes.c_void_p(at), kind, n, ctypes.c_void_p(address), (ctypes.c_uint64 * n)(*dims),
+            (ctypes.c_uint64 * (n - 1))(*strides), (ctypes.c_uint * n)(*box, *[1] * (n - len(box))),
+            (ctypes.c_uint * n)(*[1] * n), 0, swizzle, 2, 0,
+        ),
+        "describing a tensor",
+    )
+    return ctypes.string_at(at, 128)
 
 
 class _Version:
@@ -64,7 +112,7 @@ class _Version:
 
     def launch(self, grid, args) -> None:
         # triton adds two scratch pointers at the end; ours use none
-        values = [a.data_ptr() if isinstance(a, torch.Tensor) else int(a) for a in args] + [0, 0]
+        values = [a.data_ptr() if isinstance(a, torch.Tensor) else int(a) for a in args if a is not None] + [0, 0]
         cells = []
         for value, size in zip(values, self.sizes, strict=True):
             if size == 4 and not -(2**31) <= value < 2**31:

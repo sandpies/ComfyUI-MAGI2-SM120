@@ -117,6 +117,7 @@ def _release_engine() -> None:
         eng.lora_bank = None
         eng.close()
         del eng
+        gwin.flash_kernels.forget_rooms()
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -646,8 +647,7 @@ def _look_of(engine: EngineHandle) -> list:
     fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
     lora = [*drafts.file_print(engine.lora[0]), engine.lora[1]] if engine.lora else None
     code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
-    kernels = getattr(sys.modules.get("flashinfer"), "__version__", "")
-    return [code, kernels, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
+    return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
 
 
 class _Film:

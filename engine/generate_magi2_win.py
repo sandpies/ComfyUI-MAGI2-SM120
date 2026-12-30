@@ -7,7 +7,7 @@ Combines every verified Stage 1-3 optimization:
     strict EOF / payload byte validation).
   - Double-buffered GPU dual-stream async `moe_h2d` overlap (2 x 864 MiB ring).
   - `int64`-indexed `triton_mhc.py` (safe at S=119,713+ / 184k+ tokens).
-  - Official FlashInfer Triton Sage BSA (handles both 0.7.7 and 0.7.8 APIs).
+  - FlashInfer's Sage block-sparse attention and NVFP4 expert kernels, shipped compiled (`flash_kernels.py`).
   - Subsampled GPU joint video+audio FBC ([::16] video + all audio, ~0.36 GiB VRAM).
   - Native 540p / 720p @ 25 fps (no bicubic latent jump artifacts).
   - Hash-keyed conditioning cache (`prompt_cache_key.py`) or direct `--text-cache`.
@@ -37,37 +37,16 @@ import pack_paths
 pack_paths.add_to_path()
 
 import contextlib
-import io
-import logging
 import numpy as np
 import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-# Silence FlashInfer/CUTLASS DSLDeprecationWarning flood on import; dump buffer if import fails.
-_fi_stderr = io.StringIO()
-try:
-    with warnings.catch_warnings(), contextlib.redirect_stderr(_fi_stderr):
-        warnings.simplefilter("ignore")
-        import flashinfer.fused_moe as fmoe
-        import flashinfer.cute_dsl.sparse.bsa_attn_sm120 as bsa
-        from flashinfer.cute_dsl.sparse.bsa_utils.sage_quant_sm120 import quantize_sage_q_sm120, quantize_sage_kv_sm120
-except Exception:
-    sys.stderr.write(_fi_stderr.getvalue())
-    raise
-logging.getLogger("flashinfer").setLevel(logging.ERROR)
-logging.getLogger("cutlass").setLevel(logging.ERROR)
-import inspect
-
-_SAGE_HAS_RET_KMEAN = "return_k_mean" in inspect.signature(quantize_sage_kv_sm120).parameters
-_SAGE_HAS_RET_LSE = "return_lse" in inspect.signature(bsa.bsa_attn_sm120_blk64_sage_fwd).parameters
-_SAGE_KV_SIZES = "block_sizes" in inspect.signature(quantize_sage_kv_sm120).parameters
-_SAGE_FWD_SIZES = "block_sizes" in inspect.signature(bsa.bsa_attn_sm120_blk64_sage_fwd).parameters
-_BF16_FWD_SIZES = "block_sizes" in inspect.signature(bsa.bsa_attn_sm120_blk64_fwd).parameters
-
+import flash_kernels
 import fp8_dense
 import magi2_winio as wio
 import prompt_cache_key as pck
+from sage_quant import quantize_sage_kv_sm120, quantize_sage_q_sm120
 import triton_mhc
 import triton_rope_gate
 import triton_router
@@ -381,17 +360,6 @@ def apply_rope(x, rope):
     return torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin, rest], -1).bfloat16()
 
 
-def to_b12x_mma_6d_swapped_gu(sf_u8, n_dim, k_dim):
-    e = sf_u8.shape[0]
-    m_tiles = n_dim // 128
-    k_tiles = (k_dim // 16) // 4
-    s6 = sf_u8.reshape(e, m_tiles, k_tiles, 32, 4, 4).permute(3, 4, 1, 5, 2, 0)
-    if n_dim == 2 * I_EXP:
-        half_m = m_tiles // 2
-        s6 = torch.cat([s6[:, :, half_m:], s6[:, :, :half_m]], dim=2)
-    return s6.contiguous()
-
-
 def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8):
     blk = 64
     nb = (valid + blk - 1) // blk
@@ -400,13 +368,10 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
     pad = s_pad - valid
     # A zero key still contributes to softmax. Exclude padding from both the
     # K/V statistics and the denominator used for learned attention sinks.
-    sizes_kw = {}
+    counts = None
     if pad:
         counts = torch.full((nb,), blk, device=q.device, dtype=torch.int32)
         counts[-1] = blk - pad
-        sizes_kw = {"block_sizes": counts}
-    kv_kw = sizes_kw if _SAGE_KV_SIZES else {}
-    fwd_kw = sizes_kw if (_SAGE_FWD_SIZES if _SAGE_HAS_RET_LSE else _BF16_FWD_SIZES) else {}
     out_full = torch.zeros_like(q)
     q2k_dense = torch.arange(nb, device="cuda", dtype=torch.int32).view(1, 1, 1, nb).expand(1, 8, nb, nb).contiguous() if k_sel >= nb else None
     blk_idx = torch.arange(nb, device="cuda")
@@ -428,37 +393,22 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
             sc[:, :, tail_start:] = 1e9
             sc[:, blk_idx, blk_idx] = 1e9
             q2k = sc.topk(k_sel, dim=-1).indices.sort(dim=-1).values.to(torch.int32).unsqueeze(0).contiguous()
-        if _SAGE_HAS_RET_LSE:
-            q_bhsd = qg.permute(1, 0, 2).unsqueeze(0).contiguous()
-            k_bhsd = kg.permute(1, 0, 2).unsqueeze(0).contiguous()
-            v_bhsd = vg.permute(1, 0, 2).unsqueeze(0).contiguous()
-            q_i8, q_scale = quantize_sage_q_sm120(q_bhsd)
-            if _SAGE_HAS_RET_KMEAN:
-                k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True, **kv_kw)
-            else:
-                k_i8, v_f8, k_scale, v_scale = quantize_sage_kv_sm120(k_bhsd, v_bhsd, **kv_kw)
-                k_mean = k_bhsd[:, :, :valid if kv_kw else s_pad].float().mean(dim=2)
-            del k_bhsd, v_bhsd
-            og, lse = bsa.bsa_attn_sm120_blk64_sage_fwd(
-                q_i8, k_i8, v_f8, q_scale, k_scale, v_scale, q2k, k_sel,
-                backend="cute_dsl", return_lse=True, **fwd_kw,
-            )
-            del q_i8, k_i8, v_f8, q_scale, k_scale, v_scale
-            k_corr = torch.einsum("bhsd,bkd->bhs", q_bhsd[:, :, :valid].float(), k_mean.float()) * (HD ** -0.5)
-            del q_bhsd, k_mean
-            lse_true = lse[0, :, :valid].float() + k_corr[0]
-            del lse, k_corr
-            sg = sinks[g * 8 : (g + 1) * 8].float()
-            wt = torch.sigmoid(lse_true - sg[:, None])
-            out_full[:valid, g * 8 : (g + 1) * 8] = (og[0, :, :valid].float() * wt[..., None]).transpose(0, 1).to(q.dtype)
-            del og, lse_true, wt, qg, kg, vg
-        else:
-            # FlashInfer 0.7.7 Windows wheel: BF16 SM120 block-64 sparse supports return_lse=True cleanly
-            og, lse = bsa.bsa_attn_sm120_blk64_fwd(qg[None], kg[None], vg[None], q2k, k_sel, return_lse=True, **fwd_kw)
-            sg = sinks[g * 8 : (g + 1) * 8].float()
-            wt = torch.sigmoid(lse[0, :, :valid].transpose(0, 1).float() - sg)
-            out_full[:valid, g * 8 : (g + 1) * 8] = (og[0, :valid].float() * wt[..., None]).to(q.dtype)
-            del og, lse, wt, qg, kg, vg
+        q_bhsd = qg.permute(1, 0, 2).unsqueeze(0).contiguous()
+        k_bhsd = kg.permute(1, 0, 2).unsqueeze(0).contiguous()
+        v_bhsd = vg.permute(1, 0, 2).unsqueeze(0).contiguous()
+        q_i8, q_scale = quantize_sage_q_sm120(q_bhsd)
+        k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True, block_sizes=counts)
+        del k_bhsd, v_bhsd
+        og, lse = flash_kernels.attention(q_i8, k_i8, v_f8, q_scale, k_scale, v_scale, q2k, k_sel, counts)
+        del q_i8, k_i8, v_f8, q_scale, k_scale, v_scale
+        k_corr = torch.einsum("bhsd,bkd->bhs", q_bhsd[:, :, :valid].float(), k_mean.float()) * (HD ** -0.5)
+        del q_bhsd, k_mean
+        lse_true = lse[0, :, :valid].float() + k_corr[0]
+        del lse, k_corr
+        sg = sinks[g * 8 : (g + 1) * 8].float()
+        wt = torch.sigmoid(lse_true - sg[:, None])
+        out_full[:valid, g * 8 : (g + 1) * 8] = (og[0, :, :valid].float() * wt[..., None]).transpose(0, 1).to(q.dtype)
+        del og, lse_true, wt, qg, kg, vg
     return out_full
 
 
@@ -1078,38 +1028,26 @@ class StreamingMagi2Win:
                     for sub in range(2):
                         h = part_idx * 2 + sub
                         sl = slice(sub * E, (sub + 1) * E)
-                        w1_sw = torch.cat([gs[0][sl, I_EXP:], gs[0][sl, :I_EXP]], dim=1).contiguous()
-                        w1_sf_m = to_b12x_mma_6d_swapped_gu(gs[1][sl], 2 * I_EXP, D_HEAD)
-                        w2_sf_m = to_b12x_mma_6d_swapped_gu(gs[3][sl], D_HEAD, I_EXP)
-                        dn_q_c = gs[2][sl].contiguous()
+                        # gate/up weights, their scales, down weights, their scales
+                        head_w = (gs[0][sl], flash_kernels.up_first(gs[1][sl]), gs[2][sl], gs[3][sl])
                         nv = vid_idx.numel()
                         mch = self.moe_chunk
                         for st in range(0, nv, mch):
                             vi = vid_idx[st : st + mch]
                             xv = heads[vi, h]
                             ids_v, pr_v = triton_router.triton_route_topk8(xv, rw[h], rb[h], ROUTE_SCALE)
-                            routed_h[vi, h] = fmoe.b12x_fused_moe(
-                                xv, w1_sw, w1_sf_m, dn_q_c, w2_sf_m, ids_v, pr_v, E, TOP_K,
-                                w1_alpha=self.w1_alpha, w2_alpha=self.w2_alpha, fc2_input_scale=self.fc2_in,
-                                input_global_scale=self.in_gs, activation="swigluoai_uninterleave",
-                                swiglu_alpha=1.702, swiglu_beta=1.0, swiglu_limit=7.0, quant_mode="nvfp4",
-                            )
+                            routed_h[vi, h] = flash_kernels.experts(xv, *head_w, ids_v, pr_v, self.in_gs, self.w1_alpha, self.w2_alpha, self.fc2_in)
                         if aud_idx.numel() > 0:
                             xa = heads[aud_idx, h]
                             ids_a, pr_a = triton_router.triton_route_topk8(xa, rw[h], rb[h], ROUTE_SCALE)
                             ig_a = (xa.float().abs().amax().clamp_min(1e-6) / (448.0 * 6.0)).to(torch.float32)
-                            routed_h[aud_idx, h] = fmoe.b12x_fused_moe(
-                                xa, w1_sw, w1_sf_m, dn_q_c, w2_sf_m, ids_a, pr_a, E, TOP_K,
-                                w1_alpha=self.w1_alpha, w2_alpha=self.w2_alpha, fc2_input_scale=self.fc2_in,
-                                input_global_scale=ig_a, activation="swigluoai_uninterleave",
-                                swiglu_alpha=1.702, swiglu_beta=1.0, swiglu_limit=7.0, quant_mode="nvfp4",
-                            )
+                            routed_h[aud_idx, h] = flash_kernels.experts(xa, *head_w, ids_a, pr_a, ig_a, self.w1_alpha, self.w2_alpha, self.fc2_in)
                     self.comp_done[g_cur].record(comp_stream)
                 moe_end.record(comp_stream)
                 moe_events.append((moe_begin, moe_end))
 
                 # heads aliases mid. Drop both before the merge and next layer.
-                del heads, mid, w1_sw, w1_sf_m, w2_sf_m
+                del heads, mid, head_w
                 rh_flat = routed_h.view(S, -1)
                 self._dense_lin(f"{p}.mlp.merge_linear.weight", rh_flat, None, 1, ch, out_buf=mlp_out, add_inplace=True)
                 del routed_h, rh_flat, rw, rb
@@ -1215,7 +1153,7 @@ def main():
 
     if args.drives:
         configure_drives(args.drives.split(";"))
-    print(f"[win-magi2] {args.res} ({w}x{h}) @ {args.fps} fps dur={args.seconds}s S={seq.valid} refs={len(refs_dev.images)} keep={args.keep_frac} chunk={args.chunk} sage_lse={_SAGE_HAS_RET_LSE}", flush=True)
+    print(f"[win-magi2] {args.res} ({w}x{h}) @ {args.fps} fps dur={args.seconds}s S={seq.valid} refs={len(refs_dev.images)} keep={args.keep_frac} chunk={args.chunk}", flush=True)
     model = StreamingMagi2Win(
         device="cuda",
         keep_frac_late=args.keep_frac,

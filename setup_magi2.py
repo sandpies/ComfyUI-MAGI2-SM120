@@ -21,7 +21,6 @@ import pack_paths
 
 import download_models
 
-FLASHINFER = "0.7.8"
 MAGI2_URL = "https://github.com/SandAI-org/MAGI-2"
 PATHS = os.path.join(PACK, "paths.json")
 
@@ -114,27 +113,12 @@ def choose(drives: list[dict]) -> tuple[str, str]:
             return first, ""
 
 
-def flashinfer_folder(first: str) -> tuple[str, str]:
-    """The saved libraries setting, and the folder to unpack FlashInfer into ("" = already there)."""
-    for folder in reversed(pack_paths.LIBRARIES):
-        if os.path.isdir(os.path.join(folder, f"flashinfer_python-{FLASHINFER}.dist-info")):
-            return ";".join(pack_paths.LIBRARIES), ""
-    folder = f"{first[0].upper()}:/fi{FLASHINFER.replace('.', '')}"
-    ready = os.path.isdir(os.path.join(folder, f"flashinfer_python-{FLASHINFER}.dist-info"))
-    return ";".join([*pack_paths.LIBRARIES, folder]), "" if ready else folder
-
-
 def steps(first: str, second: str) -> tuple[dict, list[tuple[str, list[str]]]]:
-    libraries, unpack = flashinfer_folder(first)
     repo = pack_paths.setting("repo")
-    settings = {"repo": repo, "checkpoint": first, "checkpoint_2": second, "libraries": libraries}
+    settings = {"repo": repo, "checkpoint": first, "checkpoint_2": second}
     py, todo = sys.executable, []
     if not os.path.isfile(os.path.join(pack_paths.MAGI2_REPO, "inference", "pipeline", "pipeline.py")):
         todo.append(("Sand AI's inference code", ["git", "clone", "--depth", "1", MAGI2_URL, pack_paths.MAGI2_REPO]))
-    todo.append(("Python packages", [py, "-m", "pip", "install", "-r", os.path.join(PACK, "requirements.txt")]))
-    if unpack:
-        name = f"flashinfer-python=={FLASHINFER}"
-        todo.append((f"FlashInfer, into {unpack}", [py, "-m", "pip", "install", "--no-deps", "--target", unpack, name]))
     fetch = [py, os.path.join(PACK, "download_models.py"), "--dir", first, "--second-dir", second or "none"]
     old = [p for p in (pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) if p and os.path.isdir(p)]
     fetch += ["--copy-from", ";".join(old)] if old else []
