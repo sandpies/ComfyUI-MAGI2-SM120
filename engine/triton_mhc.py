@@ -6,11 +6,11 @@ for mhc_pre and 1 kernel launch for mhc_post_inplace.
 from __future__ import annotations
 
 import torch
-import triton
-import triton.language as tl
+import gpu_code
+from gpu_code import tl
 
 
-@triton.jit
+@gpu_code.jit
 def _mhc_sinkhorn_pre_kernel(
     H_ptr,       # [T, 24] fp32 (pre[4], post[4], res[16])
     S_ptr,       # [T, 4, C] bf16
@@ -67,7 +67,7 @@ def _mhc_sinkhorn_pre_kernel(
         tl.store(m_base + cc, out.to(tl.bfloat16), mask=mask)
 
 
-@triton.jit
+@gpu_code.jit
 def _mhc_post_inplace_kernel(
     S_ptr,       # [T, 4, C] bf16 (in-place updated!)
     O_ptr,       # [T, C] bf16
@@ -116,7 +116,7 @@ def _mhc_post_inplace_kernel(
         tl.store(s_base + 3 * C + cc, n3.to(tl.bfloat16), mask=mask)
 
 
-@triton.jit
+@gpu_code.jit
 def _mhc_sinkhorn_pre_rmsnorm_kernel(
     H_ptr,       # [T, 24] fp32 (pre[4], post[4], res[16])
     S_ptr,       # [T, 4, C] bf16
@@ -182,7 +182,7 @@ def _mhc_sinkhorn_pre_rmsnorm_kernel(
         tl.store(o_base + cc, (mv * inv_rms * nw).to(tl.bfloat16), mask=mask)
 
 
-@triton.jit
+@gpu_code.jit
 def _row_inv_rms_kernel(
     X_ptr,       # [T, D] bf16
     OUT_ptr,     # [T, 1] fp32

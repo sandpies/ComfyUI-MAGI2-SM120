@@ -94,8 +94,8 @@ light.load_magi2()
 from inference.common.magi2_config import DataProxyConfig
 from inference.model.ear_vae import AudioVAE
 from inference.model.magi2 import AUDIO, TEXT, VIDEO, FourierRope, rms_norm
-import triton
-import triton.language as tl
+import gpu_code
+from gpu_code import tl
 from inference.model.turbo_vaed import get_turbo_vaed
 from inference.pipeline.data_proxy import References, Sequence
 from inference.pipeline.pipeline import SIZES, _shift, latent_lengths, sample_noise, save_video, tail_frames
@@ -190,7 +190,7 @@ PART_STRIDE = 864 * 1024**2 + 4 * 4096
 PARTS_PER_DRIVE = 8
 
 
-@triton.jit
+@gpu_code.jit
 def _swiglu7_bf16_kernel(X, Y, N, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
     idx = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     # X is a contiguous matrix with [gate | linear] in each row.
@@ -207,7 +207,7 @@ def _swiglu7_bf16(x):
     rows, cols = x.shape
     assert cols % 2 == 0
     y = torch.empty((rows, cols // 2), device=x.device, dtype=torch.bfloat16)
-    _swiglu7_bf16_kernel[(triton.cdiv(y.numel(), 1024),)](
+    _swiglu7_bf16_kernel[(gpu_code.cdiv(y.numel(), 1024),)](
         x.contiguous(), y, y.numel(), WIDTH=cols // 2, BLOCK=1024)
     return y
 
