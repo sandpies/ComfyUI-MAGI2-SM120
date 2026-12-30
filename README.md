@@ -44,7 +44,7 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It asks which experts and which folder, then downloads everything. You can stop it and run it again; it goes on where it was.
 3. Start ComfyUI, open a workflow from the pack's `workflows` folder and queue.
 
-**Updating from ComfyUI-MAGI2-SM120?** That is this pack under its old name. Run `git pull` in the folder you have and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
+**Updating?** Run `git pull` in the pack folder you have and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
 
 ## Which experts?
 
