@@ -1,6 +1,6 @@
 # MAGI-2 Tied Experts for ComfyUI
 
-Video with sound from **MAGI-2** (482 billion weights) on one **RTX 50 card**, in native Windows ComfyUI. The model is far too big for any graphics card, so most of it is read from your SSD in every step. This pack makes that part small and fast.
+Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50 card**, in native Windows ComfyUI. The model is far too big for any graphics card, so most of it is read from your SSD in every step. This pack makes that part small and fast.
 
 - **Tied Experts:** our own packed format for the largest part of the model, 133 GB to read per step instead of 261 GB
 - **Text to video**, or up to 50 pictures, 10 videos and 10 sounds as references
@@ -30,10 +30,28 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 ## You need
 
 - Windows 11 and a recent ComfyUI (tested with Python 3.12 and PyTorch 2.13, CUDA 13.2)
-- An RTX 50 card. Tested on an RTX 5090 only. Held to 12 GB of its memory for the experts it still ran, about 14 s a step; a real 12 or 16 GB card has not been tried
+- An RTX 30, 40 or 50 card with 12 GB or more, see [Which cards?](#which-cards)
 - 64 GB of RAM
 - A fast NVMe SSD with about 218 GB free
 - [Git](https://git-scm.com)
+
+## Which cards?
+
+| Cards | Small and big | NVFP4 | What we ran |
+| --- | --- | --- | --- |
+| RTX 50 | yes | yes | Whole films on an RTX 5090 |
+| RTX 40 | **yes, new** | no | Single steps on an NVIDIA L4, same chip generation |
+| RTX 30 | **yes, new** | no | Single steps on an NVIDIA A40, same chip generation |
+
+The RTX 30 and 40 series are new here: the tests were single steps on rented Linux machines, not whole films on a Windows PC. Please [tell us](https://github.com/sandpies/ComfyUI-MAGI2-Tied-Experts/issues) how it runs on yours.
+
+| Memory on the card | What fits (5 seconds) |
+| --- | --- |
+| 12 GB | up to `1280x720` at 12.5 fps, very tight |
+| 16 GB | up to `1280x720` at 25 fps, tight |
+| 24 GB and more | up to `1280x720` at 25 fps |
+
+12, 16 and 24 GB were tested by limiting an RTX 5090, one step each, not on real cards of that size.
 
 ## Install
 

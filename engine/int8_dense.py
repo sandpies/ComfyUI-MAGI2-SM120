@@ -3,6 +3,8 @@ Inputs and weights are turned with a Hadamard matrix over every 256 values, whic
 INT8 with one scale for each row. The turn cancels in the multiply. That is closer to the full weights than FP8 with one scale."""
 from __future__ import annotations
 
+import struct
+
 import torch
 
 import gpu_code
@@ -15,7 +17,8 @@ DEV float bits(u32 b) { float x; memcpy(&x, &b, 4); return x; }
 DEV u32 bf(float x) { u32 b; memcpy(&b, &x, 4); return (b + 0x7fff + ((b >> 16) & 1)) >> 16; }
 
 // One row in a block, [rows, width] with width a multiple of 256. kind 0: BF16, 1: FP8 (E4M3).
-extern "C" __global__ __launch_bounds__(256) void turn(const void* __restrict__ x, i8* __restrict__ out, float* __restrict__ scale, double times, int width, long long stride, int kind) {
+extern "C" __global__ __launch_bounds__(256) void turn(const void* __restrict__ x, i8* __restrict__ out, float* __restrict__ scale, long long times_bits, int width, long long stride, int kind) {
+  const float times = bits((u32)times_bits);
   int l = threadIdx.x & 31, w = threadIdx.x >> 5, parts = width >> 8; size_t at = blockIdx.x * (size_t)stride; float v[4][8], most = 0;
   float* tops = (float*)smem;
   U_ for (int p = 0; p < 4; p++) {
@@ -107,7 +110,8 @@ def turned(x: torch.Tensor, times: float = 1.0) -> tuple[torch.Tensor, torch.Ten
     """x [rows, width] in BF16 or FP8 -> INT8 of the same shape and the scale of each row, already with `times` in it."""
     rows, width = x.shape
     q, scale = torch.empty((rows, width), dtype=torch.int8, device=x.device), torch.empty(rows, dtype=torch.float32, device=x.device)
-    _run("turn", rows, 256, [x, q, scale, float(times), width, x.stride(0), int(x.dtype == torch.float8_e4m3fn)], 128)
+    # The factor goes over as whole-number bits: PyTorch 2.8 passes decimals in 4 bytes, later ones in 8.
+    _run("turn", rows, 256, [x, q, scale, struct.unpack("I", struct.pack("f", times))[0], width, x.stride(0), int(x.dtype == torch.float8_e4m3fn)], 128)
     return q, scale
 
 

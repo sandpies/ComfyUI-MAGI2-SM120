@@ -63,8 +63,8 @@ def show_pc(drives: list[dict]) -> None:
     except (OSError, subprocess.TimeoutExpired):
         gpu = ""
     print(f"  Graphics card: {gpu or 'no NVIDIA card found'}")
-    if "5090" not in gpu:
-        print("    ! Made for the RTX 5090 (32 GB). Nothing else has been tried.")
+    if gpu and "RTX 50" not in gpu:
+        print("    Choose small or big: the NVFP4 experts only run on the RTX 50 series.")
     ram = ctypes.c_ulonglong(0)
     if os.name == "nt" and ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(ram)):
         gb = ram.value / 1024**2
