@@ -22,6 +22,7 @@ import torch
 import torch.nn.functional as F
 
 import magi2_winio as wio
+from to_fp8 import to_fp8
 
 FP8_MAX = 448.0
 FP8_TARGET_SUFFIXES = (
@@ -89,15 +90,12 @@ def fp8_linear_chunked(
             ed = min(n_tok, st + chunk)
             rc = r_seg[st:ed]
             m = rc.shape[0]
-            sa = (rc.abs().amax().float() / FP8_MAX).clamp_min(1e-12)
-            # _scaled_mm requires contiguous float8 inputs and matching M alignment; pad tiny tails
-            pad_m = (16 - (m % 16)) % 16
-            rq = (rc.float() / sa).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn)
-            if pad_m:
-                rq = F.pad(rq, (0, 0, 0, pad_m))
-            res = torch._scaled_mm(rq, wt_t, scale_a=sa, scale_b=sw, out_dtype=torch.bfloat16)
-            if pad_m:
-                res = res[:m]
+            rows = (m + 15) // 16 * 16
+            rq, sa = to_fp8(rc.contiguous(), rows)
+            if rows == m and not add_inplace and o_seg.is_contiguous():
+                torch._scaled_mm(rq, wt_t, scale_a=sa, scale_b=sw, out_dtype=torch.bfloat16, out=o_seg[st:ed])
+                continue
+            res = torch._scaled_mm(rq, wt_t, scale_a=sa, scale_b=sw, out_dtype=torch.bfloat16)[:m]
             if add_inplace:
                 o_seg[st:ed].add_(res)
             else:
