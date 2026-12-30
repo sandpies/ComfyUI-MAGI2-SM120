@@ -57,7 +57,7 @@ extern "C" __global__ void unpack(const unsigned int* words, const unsigned int*
   }
 }"""
 # The multiply, in whole 8-bit numbers: tiles of up to 128 rows of one expert, sums that stay in registers.
-_MULTIPLY = r"""#define PIECES 4
+_MULTIPLY = r"""#define PIECES 8
 #define DEV static __device__ __forceinline__
 #define U_ _Pragma("unroll")
 typedef unsigned int u32; typedef signed char i8; typedef unsigned long long u64;
@@ -98,21 +98,19 @@ DEV int whole(float x) { return __float2int_rn(x); }
 DEV float swap(float x, int with) { return __shfl_xor_sync(0xffffffff, x, with); }
 DEV u32 bf(float x) { u32 b; memcpy(&b, &x, 4); u32 r = (b + 0x7fff + ((b >> 16) & 1)) >> 16; return r; }
 
-// A block works through every gridDim.x-th unit (a tile and 256 columns), and the next one is on its way while it finishes the last.
 struct Unit { int e, first, rows, col; };
-DEV bool unit(Unit& u, int& at, int total, int tiles, const int* te, const int* lo, const int* hi) {
-  for (; at < total; at += gridDim.x) { int t = at % tiles, f = lo[t], r = hi[t] - f; if (r > 0) { u.e = te[t]; u.first = f; u.rows = r; u.col = at / tiles * 256; at += gridDim.x; return true; } }
-  u.rows = 0; return false;
-}
 DEV void inputs(i8* b, const i8* x, int rows, int width) { U_ for (int i = 0; i < 2; i++) { int m = threadIdx.x + i * 256, r = m >> 2, q = m & 3; if (r < rows) cp(b + place(r, q), x + (size_t)r * width + q * 16); } }
 // A tile's inputs stay in shared memory whole (64 KB) for PIECES times 256 columns. Two steps of weights take turns beside them;
 // the one just used also serves to trade columns. 96 KB: every card since the RTX 30 series has that.
 #define INPUT(k) (smem + (k) * 8192)
 #define WEIGHT(step) (smem + 65536 + ((step) & 1) * 16384)
-// x [n, 512] and its scale for each token, token [R]; w [256, 4096, 512], sw [256, 4096]: first the gates, then the ups. out [R, 2048] and 8 scales a row.
-extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __restrict__ sx, const int* __restrict__ token, const i8* __restrict__ w, const float* __restrict__ sw,
-    const int* __restrict__ te, const int* __restrict__ lo, const int* __restrict__ hi, i8* __restrict__ out, float* __restrict__ so, int tiles) {
-  int T = threadIdx.x, L = T & 31, W = T >> 5, R0 = (W & 3) * 32, H = W >> 2, at = blockIdx.x, step = 0; Unit u, next; const int total = tiles * (8 / PIECES), last = PIECES * 16;
+// Both multiplies of a tile, one after the other. What lies between them goes to a room of the block's own, used again for every tile:
+// it stays in the card's cache instead of travelling to its memory and back.
+// x [n, 512] and its scale for each token, token [R]; gw [256, 4096, 512], gs [256, 4096]: first the gates, then the ups; dw [256, 512, 2048], ds [256, 512].
+// each [R, 512] in BF16. mid: 128 x 2048 and mids: 128 x 8 for every block.
+extern "C" __global__ void experts(const i8* __restrict__ x, const float* __restrict__ sx, const int* __restrict__ token, const i8* __restrict__ w, const float* __restrict__ sw,
+    const i8* __restrict__ dw, const float* __restrict__ ds, const int* __restrict__ te, const int* __restrict__ lo, const int* __restrict__ hi, i8* mid, float* mids, u32* __restrict__ each, int tiles) {
+  int T = threadIdx.x, L = T & 31, W = T >> 5, R0 = (W & 3) * 32, H = W >> 2; const int last = PIECES * 16; i8* out = mid + (size_t)blockIdx.x * 128 * 2048; float* so = mids + blockIdx.x * 128 * 8;
   auto rows_in = [&](const Unit& v, i8* b, int k) {
     U_ for (int i = 0; i < 2; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; if (r < v.rows) cp(b + place(r, q), x + (size_t)token[v.first + r] * 512 + k * 64 + q * 16); }
   };
@@ -122,12 +120,10 @@ extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __rest
       U_ for (int i = 0; i < 4; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; cp(b + place(r, q), we + (size_t)(r < 128 ? c + r : 1920 + c + r) * 512 + q * 16); }
     }
   };
-  if (!unit(u, at, total, tiles, te, lo, hi)) return;
-  u.col *= PIECES;
-  while (true) {
+  for (int t = blockIdx.x; t < tiles; t += gridDim.x) {
+    Unit u; u.e = te[t]; u.first = lo[t]; u.rows = hi[t] - u.first; u.col = 0; int step = 0; if (u.rows <= 0) continue;
     for (int k = 0; k < 8; k++) rows_in(u, INPUT(k), k);
     weights_in(u, step, 0); commit(); weights_in(u, step + 1, 1); commit();
-    bool more = unit(next, at, total, tiles, te, lo, hi); next.col *= PIECES;
     float sr[4]; U_ for (int i = 0; i < 4; i++) { int r = R0 + (L >> 2) + 8 * i; sr[i] = r < u.rows ? sx[token[u.first + r]] : 0.f; }
     for (int piece = 0; piece < PIECES; piece++, u.col += 256) {
     const float* se = sw + (size_t)u.e * 4096 + u.col + H * 64;
@@ -141,7 +137,8 @@ extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __rest
         const i8 *a_ = INPUT(k), *b_ = WEIGHT(step);
         U_ for (int q = 0; q < 4; q += 2) {
           u32 a[2][4]; ld4(a[0], a_, R0, q); ld4(a[1], a_, R0 + 16, q);
-          U_ for (int g = 0; g < 2; g++) U_ for (int p = 0; p < 4; p++) { u32 y[4]; ld4(y, b_ + g * 8192, H * 64 + p * 16, q); U_ for (int r = 0; r < 2; r++) { mma(c[g][r][2 * p], a[r], y[0], y[2]); mma(c[g][r][2 * p + 1], a[r], y[1], y[3]); } }
+          u32 y[2][4][4]; U_ for (int g = 0; g < 2; g++) U_ for (int p = 0; p < 4; p++) ld4(y[g][p], b_ + g * 8192, H * 64 + p * 16, q);
+          U_ for (int g = 0; g < 2; g++) U_ for (int p = 0; p < 4; p++) U_ for (int r = 0; r < 2; r++) { mma(c[g][r][2 * p], a[r], y[g][p][0], y[g][p][2]); mma(c[g][r][2 * p + 1], a[r], y[g][p][1], y[g][p][3]); }
         }
         if (pos + 2 < last && s < 15) { __syncthreads(); weights_in(u, step + 2, s + 2); commit(); }  // u.col moves on with the pieces
       }
@@ -187,52 +184,43 @@ extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __rest
       }
       U_ for (int k = 0; k < 2; k++) {
         int r = R0 + (L >> 2) + 8 * (2 * i + k); if (r >= u.rows) continue;
-        size_t row = (size_t)(u.first + r);
+        size_t row = r;
         U_ for (int h = 0; h < 2; h++) { const u32* z = g[k][h]; *(uint4*)(out + row * 2048 + u.col + h * 128 + H * 64 + me * 16) = make_uint4((z[0] & 65535) | z[1] << 16, (z[2] & 65535) | z[3] << 16, z[0] >> 16 | (z[1] & 0xffff0000u), z[2] >> 16 | (z[3] & 0xffff0000u)); }
         if (me == 0 && !H) so[row * 8 + (u.col >> 8)] = 0.0625f * inv(full(f >> (16 * k)));
       }
     }
       if (piece + 1 < PIECES) { __syncthreads(); weights_in(u, step + 1, 17); commit(); }
     }
-    if (!more) return;
-    __syncthreads(); u = next;
-  }
-}
-// x [R, 2048] with 8 scales a row; w [256, 512, 2048], sw [256, 512]. out [R, 512] in BF16.
-extern "C" __global__ void down(const i8* __restrict__ x, const float* __restrict__ sx, const i8* __restrict__ w, const float* __restrict__ sw,
-    const int* __restrict__ te, const int* __restrict__ lo, const int* __restrict__ hi, u32* __restrict__ out, int tiles) {
-  int T = threadIdx.x, L = T & 31, W = T >> 5, R0 = (W & 3) * 32, H = W >> 2, at = blockIdx.x, step = 0; Unit u, next; const int total = tiles * 2;
-  auto load = [&](const Unit& v, int n, int s) {
-    if (v.rows > 0) {
-      int k = s * 64; i8* b = smem + (n % 3) * 24576; const i8* we = w + ((size_t)v.e * 512 + v.col) * 2048 + k;
-      inputs(b, x + (size_t)v.first * 2048 + k, v.rows, 2048);
+    __threadfence(); __syncthreads();
+    auto load = [&](int s) {
+      int k = s * 64; i8* b = smem + (s % 3) * 24576; const i8* we = dw + ((size_t)u.e * 512 + u.col) * 2048 + k;
+      inputs(b, out + k, u.rows, 2048);
       U_ for (int i = 0; i < 4; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; cp(b + 8192 + place(r, q), we + (size_t)r * 2048 + q * 16); }
-    }
-    commit();
-  };
-  if (!unit(u, at, total, tiles, te, lo, hi)) return;
-  load(u, 0, 0); load(u, 1, 1);
-  while (true) {
-    bool more = unit(next, at, total, tiles, te, lo, hi);
-    const float* se = sw + (size_t)u.e * 512 + u.col + H * 128;
+      commit();
+    };
+    for (u.col = 0; u.col < 512; u.col += 256) {
+    const float* se = ds + (size_t)u.e * 512 + u.col + H * 128; load(0); load(1); step = 0;
     int c[2][16][4]; U_ for (int i = 0; i < 128; i++) ((int*)c)[i] = 0;
-    int ro[4]; float cur[4]; U_ for (int i = 0; i < 4; i++) { ro[i] = R0 + (L >> 2) + 8 * i; cur[i] = ro[i] < u.rows ? sx[(size_t)(u.first + ro[i]) * 8] : 0.f; }
+    int ro[4]; float cur[4]; U_ for (int i = 0; i < 4; i++) { ro[i] = R0 + (L >> 2) + 8 * i; cur[i] = ro[i] < u.rows ? so[ro[i] * 8] : 0.f; }
     for (int s = 0; s < 32; s++, step++) {
-      landed<1>(); __syncthreads();
-      if (s < 30) load(u, step + 2, s + 2); else load(next, step + 2, s - 30);
+      if (s < 31) landed<1>(); else landed<0>();
+      __syncthreads();
+      if (s < 30) load(s + 2);
       if (s && !(s & 3)) {  // the next 256 have another scale: the sums so far move over to it
-        U_ for (int i = 0; i < 4; i++) { float n = ro[i] < u.rows ? sx[(size_t)(u.first + ro[i]) * 8 + (s >> 2)] : 1.f, f = cur[i] / n; cur[i] = n; U_ for (int m = 0; m < 16; m++) U_ for (int p = 0; p < 2; p++) { int& y = c[i >> 1][m][(i & 1) * 2 + p]; y = whole(y * f); } }
+        U_ for (int i = 0; i < 4; i++) { float n = ro[i] < u.rows ? so[ro[i] * 8 + (s >> 2)] : 1.f, f = cur[i] / n; cur[i] = n; U_ for (int m = 0; m < 16; m++) U_ for (int p = 0; p < 2; p++) { int& y = c[i >> 1][m][(i & 1) * 2 + p]; y = whole(y * f); } }
       }
       const i8* b = smem + (step % 3) * 24576;
       U_ for (int q = 0; q < 4; q += 2) {
         u32 a[2][4]; ld4(a[0], b, R0, q); ld4(a[1], b, R0 + 16, q);
-        U_ for (int p = 0; p < 8; p++) { u32 y[4]; ld4(y, b + 8192, H * 128 + p * 16, q); U_ for (int g = 0; g < 2; g++) { mma(c[g][2 * p], a[g], y[0], y[2]); mma(c[g][2 * p + 1], a[g], y[1], y[3]); } }
+        u32 y[8][4]; U_ for (int p = 0; p < 8; p++) ld4(y[p], b + 8192, H * 128 + p * 16, q);
+        U_ for (int p = 0; p < 8; p++) U_ for (int g = 0; g < 2; g++) { mma(c[g][2 * p], a[g], y[p][0], y[p][2]); mma(c[g][2 * p + 1], a[g], y[p][1], y[p][3]); }
       }
     }
     U_ for (int m = 0; m < 16; m++) { int j = m * 8 + (L & 3) * 2; float s0 = se[j], s1 = se[j + 1];
-      U_ for (int i = 0; i < 4; i++) if (ro[i] < u.rows) { const int* y = c[i >> 1][m] + (i & 1) * 2; out[((size_t)(u.first + ro[i]) * 512 + u.col + H * 128 + j) >> 1] = bf(y[0] * cur[i] * s0) | bf(y[1] * cur[i] * s1) << 16; } }
-    if (!more) return;
-    u = next;
+      U_ for (int i = 0; i < 4; i++) if (ro[i] < u.rows) { const int* y = c[i >> 1][m] + (i & 1) * 2; each[((size_t)(u.first + ro[i]) * 512 + u.col + H * 128 + j) >> 1] = bf(y[0] * cur[i] * s0) | bf(y[1] * cur[i] * s1) << 16; } }
+    __syncthreads();
+    }
+    __syncthreads();
   }
 }
 // x [n, 512] in BF16 -> each 256 rotated, in whole numbers, one scale a row
@@ -309,8 +297,8 @@ class Experts8:
         self.tables, self.device, self.piece = {}, device, piece
         self.blocks = torch.cuda.get_device_properties(device).multi_processor_count  # one block for each compute unit does all of its work
         self.room = {n: torch.empty((EXPERTS, *s), dtype=torch.int8, device=device) for n, s in (("gate_up", (2 * INNER, WIDTH)), ("down", (WIDTH, INNER)))}
-        self.hidden = torch.empty((piece * ROUTES, INNER), dtype=torch.int8, device=device)
-        self.hidden_scale = torch.empty((piece * ROUTES, INNER // 256), dtype=torch.float32, device=device)
+        self.hidden = torch.empty((self.blocks, TILE, INNER), dtype=torch.int8, device=device)  # one tile for each compute unit: stays in the card's cache
+        self.hidden_scale = torch.empty((self.blocks, TILE, INNER // 256), dtype=torch.float32, device=device)
         self.each = torch.empty((piece * ROUTES, WIDTH), dtype=torch.bfloat16, device=device)
         self.steps = torch.arange(256, device=device, dtype=torch.float32)
 
@@ -350,8 +338,7 @@ class Experts8:
         e = torch.searchsorted(last, tile, right=True, out_int32=True).clamp_max(EXPERTS - 1)
         lo = (start[e] + (tile - torch.nn.functional.pad(last[:-1], (1, 0))[e]) * TILE).int()
         tiles = (e.int(), lo, torch.minimum(end[e], lo + TILE).int())
-        _run("gate_up", self.blocks, 256, [q, q_scale, token.int(), gate_up, gate_up_scale, *tiles, self.hidden, self.hidden_scale, tile.numel()], SHARED)
-        _run("down", self.blocks, 256, [self.hidden, self.hidden_scale, down, down_scale, *tiles, self.each, tile.numel()], SHARED)
+        _run("experts", self.blocks, 256, [q, q_scale, token.int(), gate_up, gate_up_scale, down, down_scale, *tiles, self.hidden, self.hidden_scale, self.each, tile.numel()], SHARED)
         out = torch.empty((n, WIDTH), dtype=torch.bfloat16, device=dev)
         _packed_gather_kernel[(n,)](self.each, where, share.contiguous(), out, num_warps=4)
         return out

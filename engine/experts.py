@@ -69,8 +69,8 @@ class Packed:
     name = "packed-int8"
 
     def __init__(self, device, act):
-        # Tokens at a time. Larger pieces are a little faster and take 0.45 GiB more.
-        self.PIECE = 32768 if torch.cuda.get_device_properties(device).total_memory > 20 * 1024**3 else 16384
+        # Tokens at a time. Larger pieces are a little faster and take more card memory.
+        self.PIECE = 65536 if torch.cuda.get_device_properties(device).total_memory > 20 * 1024**3 else 16384
         self.room = packed_gpu.Experts8(device, self.PIECE)
 
 
