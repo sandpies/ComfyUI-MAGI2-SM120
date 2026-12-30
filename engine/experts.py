@@ -64,12 +64,13 @@ class Mmq:
 
 
 class Packed:
-    """Our own packed weights with 8-bit inputs, scaled row by row, so picture and sound go through together."""
+    """Our own packed weights and inputs in 8 bits, scaled row by row, so picture and sound go through together."""
 
-    name = "packed-fp8"
-    PIECE = 16384  # tokens at a time
+    name = "packed-int8"
 
     def __init__(self, device, act):
+        # Tokens at a time. Larger pieces are a little faster and take 0.45 GiB more.
+        self.PIECE = 32768 if torch.cuda.get_device_properties(device).total_memory > 20 * 1024**3 else 16384
         self.room = packed_gpu.Experts8(device, self.PIECE)
 
 

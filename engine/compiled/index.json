@@ -2599,184 +2599,11 @@
    }
   ]
  },
- "_packed_rotate_kernel": {
-  "source": "a972fb3a3565a8dd",
-  "versions": [
-   {
-    "file": "f452698da47f.cubin",
-    "name": "_packed_rotate_kernel",
-    "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 512, \"num_warps\": 1}]",
-    "needs": [
-     true,
-     true,
-     true
-    ],
-    "warps": 1,
-    "shared": 2048,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   },
-   {
-    "file": "bb4d65c78056.cubin",
-    "name": "_packed_rotate_kernel",
-    "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 512, \"num_warps\": 1}]",
-    "needs": [
-     false,
-     false,
-     false
-    ],
-    "warps": 1,
-    "shared": 0,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   }
-  ]
- },
- "_packed_gate_up_kernel": {
-  "source": "c25718137e33d0cb",
-  "versions": [
-   {
-    "file": "5015e889da47.cubin",
-    "name": "_packed_gate_up_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"f1\", \"fp4\"], {\"M\": 64, \"num_stages\": 3, \"num_warps\": 8}]",
-    "needs": [
-     true,
-     true,
-     true,
-     true,
-     true,
-     true,
-     true,
-     true,
-     true
-    ],
-    "warps": 8,
-    "shared": 74752,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   },
-   {
-    "file": "2d9759072dcc.cubin",
-    "name": "_packed_gate_up_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"f1\", \"fp4\"], {\"M\": 64, \"num_stages\": 3, \"num_warps\": 8}]",
-    "needs": [
-     false,
-     false,
-     false,
-     false,
-     false,
-     false,
-     false,
-     false,
-     false
-    ],
-    "warps": 8,
-    "shared": 32768,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   }
-  ]
- },
- "_packed_down_kernel": {
-  "source": "d8230fee12e00e14",
-  "versions": [
-   {
-    "file": "e4707b9877db.cubin",
-    "name": "_packed_down_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 256, \"num_stages\": 2, \"num_warps\": 8}]",
-    "needs": [
-     true,
-     true,
-     true,
-     true,
-     true,
-     true,
-     true,
-     true
-    ],
-    "warps": 8,
-    "shared": 21504,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   },
-   {
-    "file": "8480180de9ca.cubin",
-    "name": "_packed_down_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 256, \"num_stages\": 2, \"num_warps\": 8}]",
-    "needs": [
-     false,
-     false,
-     false,
-     false,
-     false,
-     false,
-     false,
-     false
-    ],
-    "warps": 8,
-    "shared": 20480,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   }
-  ]
- },
  "_packed_gather_kernel": {
   "source": "566e77456c2e2aa1",
   "versions": [
    {
-    "file": "1dbaf107deff.cubin",
+    "file": "4ead7659df30.cubin",
     "name": "_packed_gather_kernel",
     "exact": "[[\"bf2\", \"i4\", \"fp4\", \"bf2\"], {\"num_warps\": 4}]",
     "needs": [
@@ -2797,7 +2624,7 @@
     ]
    },
    {
-    "file": "3ea6be22e263.cubin",
+    "file": "c4c406f2bea0.cubin",
     "name": "_packed_gather_kernel",
     "exact": "[[\"bf2\", \"i4\", \"fp4\", \"bf2\"], {\"num_warps\": 4}]",
     "needs": [
