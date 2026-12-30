@@ -856,23 +856,31 @@ class Magi2SM120DraftBoard:
                 "first_seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 9}),
                 "picked": ("MAGI2_DRAFTBOARD", {"default": ""}),
             },
-            "hidden": {"node_id": "UNIQUE_ID"},
+            "hidden": {"node_id": "UNIQUE_ID", "png": "EXTRA_PNGINFO"},
         }
 
     def draw(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, drafts, first_seed,
-             picked="", node_id=None):  # fmt: skip
+             picked="", node_id=None, png=None):  # fmt: skip
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
         seeds = list(range(first_seed, first_seed + drafts))
         names = [film.name(s) for s in seeds]
-        # A pick from another prompt or other settings is not used: nobody has seen the draft it would become.
+        # "Finish this one" sends the id with a "!". If that draft was made with another prompt or other settings,
+        # stop here: the click asked for four steps, not for a new set of drafts.
+        finish, picked = picked.endswith("!"), picked.rstrip("!")
         lost = bool(picked) and picked not in names
+        if finish and lost:
+            raise ValueError("This draft was made with another prompt or other settings, so it cannot be finished here. "
+                             "Press Run to draw new drafts, or open the workflow it came from.")
         bar = comfy.utils.ProgressBar(draft_steps * drafts)
         shown, chosen = [], None
         for name, seed in zip(names, seeds):
             draft = film.draft(seed, bar)
             shown.append({"id": name, "seed": seed, "file": film.clip(draft)})
             state = {"drafts": shown, "total": drafts, "lost": lost}
-            PromptServer.instance.send_sync("magi2_drafts", {"node": node_id, **state}, PromptServer.instance.client_id)
+            # Only to the tab that asked, and with the workflow's id: node numbers repeat between workflows.
+            if PromptServer.instance.client_id:
+                flow = ((png or {}).get("workflow") or {}).get("id")
+                PromptServer.instance.send_sync("magi2_drafts", {"node": node_id, "workflow": flow, **state}, PromptServer.instance.client_id)
             if name == picked:
                 chosen = draft
         _free_gpu()

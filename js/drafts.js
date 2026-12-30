@@ -33,7 +33,7 @@ const SHAPE = { "16:9": 9 / 16, "9:16": 16 / 9, "4:3": 3 / 4, "3:4": 4 / 3, "1:1
 const clipUrl = (file) => api.apiURL(`/view?${new URLSearchParams({ filename: file, subfolder: "magi2_drafts", type: "output" })}`);
 
 function makeBoard(node, inputName) {
-    let picked = "", state = { drafts: [], total: 0, lost: false }, drawn = "";
+    let picked = "", finishing = false, state = { drafts: [], total: 0, lost: false }, drawn = "";
     const root = el("div", "m2d"), info = el("span", "m2d-info"), body = el("div");
     const fresh = el("button", "", { textContent: "New seeds", title: "Move on to seeds you have not seen. Drafts already made are kept." });
     body.style.cssText = "flex:1;min-height:0;display:flex;flex-direction:column";
@@ -67,12 +67,14 @@ function makeBoard(node, inputName) {
         info.classList.toggle("warn", Boolean(lost && !chosen));
     }
 
-    function pick(id, run) {
+    async function pick(id) {
         picked = id;
         for (const t of body.querySelectorAll(".m2d-tile")) t.classList.toggle("on", t.dataset.id === id);
         status();
         changed();
-        if (run) app.queuePrompt(0, 1);
+        // Only this one run asks to finish. A later Run with a new prompt draws new drafts.
+        finishing = true;
+        try { await app.queuePrompt(0, 1); } finally { finishing = false; }
     }
 
     function tile(d) {
@@ -82,7 +84,7 @@ function makeBoard(node, inputName) {
         video.onplay = () => { for (const v of body.querySelectorAll("video")) if (v !== video) v.pause(); };
         const label = el("span", "", { textContent: `Seed ${d.seed}` });
         const t = el("div", "m2d-tile", {}, video, el("div", "m2d-bar", {}, label,
-            el("button", "main", { textContent: "Finish this one", title: "Redraw this draft at full size now", onclick: () => pick(d.id, true) })));
+            el("button", "main", { textContent: "Finish this one", title: "Redraw this draft at full size now", onclick: () => pick(d.id) })));
         t.dataset.id = d.id;
         t.classList.toggle("on", d.id === picked);
         return t;
@@ -147,6 +149,7 @@ function makeBoard(node, inputName) {
         getMinHeight: height,
         getMaxHeight: height,
     });
+    widget.serializeValue = () => (finishing && picked ? `${picked}!` : picked);
     draw();
     return { widget, minWidth: 520, minHeight: height() };
 }
@@ -155,7 +158,10 @@ app.registerExtension({
     name: "MAGI2.SM120.Drafts",
     init() {
         document.head.append(el("style", "", { textContent: CSS }));
-        api.addEventListener("magi2_drafts", ({ detail }) => app.graph?.getNodeById?.(Number(detail.node))?.magi2ShowDrafts?.(detail));
+        api.addEventListener("magi2_drafts", ({ detail }) => {
+            if (detail.workflow && app.graph?.id && detail.workflow !== app.graph.id) return; // another workflow, same node number
+            app.graph?.getNodeById?.(Number(detail.node))?.magi2ShowDrafts?.(detail);
+        });
     },
     getCustomWidgets() { return { MAGI2_DRAFTBOARD: makeBoard }; },
 });
