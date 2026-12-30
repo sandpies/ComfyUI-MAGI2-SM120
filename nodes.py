@@ -553,7 +553,7 @@ async def _compose_route(request):
         return web.json_response({"error": str(e)}, status=400)
 
 
-REFINER_OFF, REFINER_ON = "Off", "1080p, 25 fps (1 step)"
+REFINER_OFF, REFINER_CLEAN, REFINER_ON = "Off", "1080p, 12.5 fps (1 step)", "1080p, 25 fps (1 step)"
 
 
 def _refiner_ready(engine, resolution: str, fps: float) -> None:
@@ -589,7 +589,7 @@ class Magi2SM120Sampler:
             "optional": {
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
                 "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
-                "refiner": ([REFINER_OFF, REFINER_ON], {"default": REFINER_OFF}),
+                "refiner": ([REFINER_OFF, REFINER_CLEAN, REFINER_ON], {"default": REFINER_OFF}),
             },
         }
 
@@ -610,7 +610,7 @@ class Magi2SM120Sampler:
         decoder: str = wan_decode.TURBO,
         refiner: str = REFINER_OFF,
     ):
-        if refiner == REFINER_ON:
+        if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
         bar = comfy.utils.ProgressBar(steps)
@@ -630,8 +630,10 @@ class Magi2SM120Sampler:
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
             skips = _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
-        if refiner == REFINER_ON:
+        if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
+        if refiner == REFINER_CLEAN:
+            film.fps, film.every = 12.5, 2  # the pictures the Refiner adds in between smear in fast scenes: only the film's own are shown
         return film.result(video, audio, out_mp4, decoder)
 
 
@@ -684,6 +686,8 @@ MAX_FILM = 280_000  # video tokens of a 12 s film at 25 fps in 720p
 
 class _Film:
     """One prompt with one set of film settings: draws drafts by seed and finishes them."""
+
+    every = 1  # 2: only every second picture of the decoded film is kept
 
     def __init__(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale):
         torch._dynamo.config.disable = True
@@ -766,7 +770,7 @@ class _Film:
         else:
             vae = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
             video, decode = video.to(self.dev, torch.bfloat16), lambda part: wan_decode.turbo_pieces(vae, part, stop)
-        out = wan_decode.film(decode, video, tail_frames(self.fps))
+        out = wan_decode.film(decode, video, tail_frames(self.fps), every=self.every)
         del vae, decode
         torch.cuda.empty_cache()
         print(f"[magi2-node] decoded with {decoder} in {time.perf_counter() - t0:.1f}s", flush=True)

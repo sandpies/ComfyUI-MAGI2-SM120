@@ -52,19 +52,20 @@ def ramp(at: tuple[int, int], all_of_them: list[tuple[int, int]], device) -> tor
 
 
 @torch.no_grad()
-def film(decode, video, tail: int = 0, most: tuple[int, int] = (48, 80)) -> torch.Tensor:
-    """Latents [48, T, H, W] -> [frames + tail, H, W, 3] in 0..1, on the CPU. ``decode(latents)`` gives [3, n, H, W] in -1..1, piece by piece. Up to 720p in one go; larger films in overlapping tiles."""
+def film(decode, video, tail: int = 0, most: tuple[int, int] = (48, 80), every: int = 1) -> torch.Tensor:
+    """Latents [48, T, H, W] -> [frames + tail, H, W, 3] in 0..1, on the CPU. ``decode(latents)`` gives [3, n, H, W] in -1..1, piece by piece. Up to 720p in one go; larger films in overlapping tiles. ``every`` = 2 keeps only every second picture, starting with the first."""
     _, t, h, w = video.shape
-    n = 4 * (t - 1) + 1
+    n = (4 * (t - 1)) // every + 1
     whole = h * w <= 3640
     rows, cols = ([(0, h)], [(0, w)]) if whole else (cuts(h, most[h > w]), cuts(w, most[h < w]))
     out = torch.zeros(n + tail, h * 16, w * 16, 3)
     for r in rows:
         for c in cols:
             fade = None if whole else ramp(r, rows, video.device)[:, None, None] * ramp(c, cols, video.device)[None, :, None]
-            at = 0
+            at = seen = 0
             for p in decode(video[:, :, r[0] : r[1], c[0] : c[1]]):
-                p = p.float().mul(0.5).add_(0.5).clamp_(0, 1).permute(1, 2, 3, 0)
+                skip, seen = -seen % every, seen + p.shape[1]
+                p = p[:, skip::every].float().mul(0.5).add_(0.5).clamp_(0, 1).permute(1, 2, 3, 0)
                 there = out[at : at + p.shape[0], r[0] * 16 : r[1] * 16, c[0] * 16 : c[1] * 16]
                 there.copy_(p) if whole else there.add_((p * fade).cpu())
                 at += p.shape[0]
