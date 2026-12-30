@@ -90,7 +90,7 @@ class ExpertStream:
             return
         self.filled = True
         units = [(layer, u) for layer in self.files.layers for u in range(self.files.units) if (layer, u) not in self.in_ram]
-        sizes = {u: sum(r.length for r in self.files.reads(*u)) for u in units}
+        sizes = {u: max(r.at + r.length for r in self.files.reads(*u)) for u in units}  # fields may lie apart in the block
         if self.vram_gib < 0:
             vram = (spare_vram or 0) - AUTO_CARD_FREE
         else:

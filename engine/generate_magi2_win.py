@@ -668,7 +668,7 @@ class StreamingMagi2Win:
             free, win = torch.cuda.mem_get_info()[0], win_vram.read()
             if win:  # what Windows lets us use, not what is empty: beyond it the film is moved to normal RAM
                 free = min(free, win["budget"] - win["on_card"])
-            self._spare = free - S * 20 * 1024 - int(1.5 * 1024**3)  # the rest is for short-lived tensors
+            self._spare = free - S * 20 * 1024 - int(1.5 * 1024**3) - self.experts.kind.room_for(S)  # the rest is for short-lived tensors
         return self._big
 
     def _populate_vram_cache(self):
