@@ -40,7 +40,7 @@ _made = {}
 
 def _run(name: str, n: int, args: list) -> None:
     if name not in _made:
-        _made[name] = torch.cuda._compile_kernel(_SOURCE, name)
+        _made[name] = torch.cuda._compile_kernel("\n" + _SOURCE, name)
     _made[name]((min(4096, (n + 255) // 256), 1, 1), (256, 1, 1), args)
 
 

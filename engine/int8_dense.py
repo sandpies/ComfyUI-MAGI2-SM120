@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import torch
 
+import gpu_code
+
 _SOURCE = r"""#define DEV static __device__ __forceinline__
 #define U_ _Pragma("unroll")
 typedef unsigned int u32; typedef signed char i8; typedef unsigned short u16;
@@ -96,8 +98,8 @@ _made = {}
 
 def _run(name: str, grid: int, threads: int, args: list, shared: int) -> None:
     if name not in _made:
-        _made[name] = torch.cuda._compile_kernel(_SOURCE, name)
-        _made[name].set_shared_memory_config(shared)
+        _made[name] = torch.cuda._compile_kernel("\n" + _SOURCE, name)
+        gpu_code.allow_shared(_made[name], shared)
     _made[name]((grid, 1, 1), (threads, 1, 1), args, shared)
 
 
