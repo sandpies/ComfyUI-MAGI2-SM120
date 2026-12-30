@@ -173,11 +173,12 @@ def pack_non_exp_fp8(src_shard: str, out_dir: str, device: str = "cuda"):
     aligned_off = (min_off // 4096) * 4096
     payload_len = max_end - aligned_off
 
-    buf = wio.AlignedHostBuffer(payload_len)
+    # One tensor at a time through a small buffer: the whole file would need 35 GB of memory.
+    most = max(v["data_offsets"][1] - v["data_offsets"][0] for k, v in hdr.items() if k != "__metadata__")
+    buf = wio.AlignedHostBuffer(most + 8192)
     import ctypes
     import numpy as np
     try:
-        wio.read_unbuffered_overlapped(src_shard, aligned_off, payload_len, buf.ptr, chunk_bytes=16 * 1024 * 1024, qd=32)
         arr = np.ctypeslib.as_array((ctypes.c_uint8 * buf.size).from_address(buf.ptr))
         raw_t = torch.from_numpy(arr)
         dtype_map = {
@@ -227,9 +228,11 @@ def pack_non_exp_fp8(src_shard: str, out_dir: str, device: str = "cuda"):
                     continue
                 v = hdr[k]
                 o0, o1 = v["data_offsets"]
-                s_off = base + o0 - aligned_off
-                e_off = base + o1 - aligned_off
+                page = (base + o0) // 4096 * 4096
+                s_off, e_off = base + o0 - page, base + o1 - page
                 bytes_orig += e_off - s_off
+                if e_off > s_off:
+                    wio.read_unbuffered_overlapped(src_shard, page, e_off, buf.ptr, chunk_bytes=8 * 1024 * 1024, qd=8)
                 dt = dtype_map[v["dtype"]]
                 t_cpu = raw_t[s_off:e_off].view(dt).view(tuple(v["shape"]))
                 if is_fp8_target(k):
