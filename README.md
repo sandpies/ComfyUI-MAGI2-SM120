@@ -8,16 +8,23 @@ Benchmarked against a **64 GB RAM simulated limit** — because apparently suffe
 
 The experts are most of the model, and every step has to read all of them from your SSD. So we made them smaller: our own packed format, unpacked on the card while it renders.
 
-A 5 s film with sound at `540p` (`896x512`), 12.5 fps, all steps together (loading and decoding not counted):
+Seconds per step for a 5 s film with sound, on an RTX 5090 held at 450 W with one fast Gen5 SSD:
 
-| | Experts on disk | 16 steps | 6 steps with the turbo LoRA |
-| --- | --- | --- | --- |
-| **Small** | **133 GB** | **4 min 7 s** | **1 min 55 s** |
-| NVFP4 (what we had) | 261 GB | about 7 min, from the time per step | not measured |
+| | Read per step | `896x512`, 12.5 fps | `1280x720`, 12.5 fps | `1280x720`, 25 fps |
+| --- | --- | --- | --- | --- |
+| **Small** | **133 GB** | **13.4 s** | **18.2 s** | **34.5 s** |
+| NVFP4, the version before this one | 261 GB | 26.4 s | not measured | 39.5 s |
 
-RTX 5090, one fast Gen5 SSD, one film each. The whole install shrinks from about 385 GB to about **218 GB**, and new installs do not need the NVFP4 files at all. Smaller experts are a trade: same prompt and seed give you a different take, not the same film twice. There is also a **big** version (181 GB) that stays closer to the original numbers.
+Whole films, all steps together (loading and decoding not counted):
 
-<!-- FILMS: chase, NVFP4 / small / small + turbo, once picked -->
+| Small | 16 steps | 6 steps with the turbo LoRA |
+| --- | --- | --- |
+| `896x512`, 12.5 fps | 4 min 7 s | 1 min 55 s |
+| `1280x720`, 25 fps | not measured | 4 min 51 s |
+
+One PC, one scene. The two `896x512` films were timed shortly before the last speed-up of the engine. Part of that speed-up helps the NVFP4 files too: at `1280x720`, 25 fps they now need 33.8 s a step here, about the same as small. The slower your SSD, the more the smaller files help.
+
+The whole install shrinks from about 385 GB to about **218 GB**, and new installs do not need the NVFP4 files at all. Smaller experts are a trade: the same prompt and seed give you a different take, not the same film twice. There is also a **big** version (181 GB) that stays closer to the original numbers.
 
 ## What you actually get
 
