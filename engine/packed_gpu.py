@@ -242,9 +242,9 @@ SHARED = 98304  # bytes: a tile's inputs and two steps of weights
 
 def _run(name: str, grid: int, threads: int, args: list, shared: int = 0) -> None:
     if name not in _made:
-        _made[name] = torch.cuda._compile_kernel(_SOURCE if name == "unpack" else _MULTIPLY, name)
+        _made[name] = torch.cuda._compile_kernel("\n" + (_SOURCE if name == "unpack" else _MULTIPLY), name)  # PyTorch 2.8 writes in front of the first line
         if shared:
-            _made[name].set_shared_memory_config(shared)
+            gpu_code.allow_shared(_made[name], shared)
     _made[name]((grid, 1, 1), (threads, 1, 1), args, shared)
 
 

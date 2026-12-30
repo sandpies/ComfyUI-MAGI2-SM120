@@ -64,6 +64,14 @@ def _more_shared(function, size: int) -> None:
         _check(_cuda().cuFuncSetAttribute(function, 8, size), "asking for more shared memory")
 
 
+def allow_shared(kernel, size: int) -> None:
+    """For a kernel PyTorch compiled. PyTorch 2.8 has no way to ask for more than 48 KB, so we ask the driver ourselves."""
+    if hasattr(kernel, "set_shared_memory_config"):
+        kernel.set_shared_memory_config(size)
+    else:
+        _more_shared(kernel.func, size)
+
+
 def source_print(fn) -> str:
     return hashlib.sha256(inspect.getsource(fn).replace("\r\n", "\n").encode()).hexdigest()[:16]
 

@@ -6,6 +6,8 @@ import os
 
 import torch
 
+import gpu_code
+
 STAGES = 2  # key blocks in shared memory at once: one in use, one on its way. 24 KB each; more was slower
 _SOURCE = r"""#define DEV static __device__ __forceinline__
 #define U_ _Pragma("unroll")
@@ -104,7 +106,7 @@ def attention(q, k, v, q_scale, k_scale, q2k, keep: int, block_sizes=None):
     lse = torch.empty((1, heads, rows), dtype=torch.float32, device=q.device)
     shared = STAGES * 24576
     if STAGES not in _made:
-        _made[STAGES] = torch.cuda._compile_kernel(f"#define STAGES {STAGES}\n" + _SOURCE, "attention")
-        _made[STAGES].set_shared_memory_config(shared)
+        _made[STAGES] = torch.cuda._compile_kernel(f"\n#define STAGES {STAGES}\n" + _SOURCE, "attention")
+        gpu_code.allow_shared(_made[STAGES], shared)
     _made[STAGES]((heads * blocks, 1, 1), (128, 1, 1), [q, k, v, q_scale, k_scale, q2k, block_sizes, out, lse, blocks, q_scale.shape[-1], keep], shared)
     return out, lse
