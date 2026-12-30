@@ -56,7 +56,12 @@ def film(decode, video, tail: int = 0, most: tuple[int, int] = (48, 80), every: 
     """Latents [48, T, H, W] -> [frames + tail, H, W, 3] in 0..1, on the CPU. ``decode(latents)`` gives [3, n, H, W] in -1..1, piece by piece. Up to 720p in one go; larger films in overlapping tiles. ``every`` = 2 keeps only every second picture, starting with the first."""
     _, t, h, w = video.shape
     n = (4 * (t - 1)) // every + 1
-    whole = h * w <= 3640
+    # What a piece takes on the card, measured: 5.5 MiB a latent pixel and 3 GiB with the full decoder, 4 MiB and 1 GiB with the fast one.
+    free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated() if video.is_cuda else 1 << 60
+    fits = (free - (3 << 30)) / (5.5 * 2**20) if video.dtype == torch.float32 else (free - (1 << 30)) / (4 * 2**20)
+    whole = h * w <= min(3640, fits)
+    if not whole:
+        most = next((m for m in (most, (32, 56), (24, 40)) if m[0] * m[1] <= fits), (16, 28))
     rows, cols = ([(0, h)], [(0, w)]) if whole else (cuts(h, most[h > w]), cuts(w, most[h < w]))
     out = torch.zeros(n + tail, h * 16, w * 16, 3)
     for r in rows:

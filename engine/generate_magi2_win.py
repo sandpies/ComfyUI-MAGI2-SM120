@@ -847,6 +847,8 @@ class StreamingMagi2Win:
         t_step0 = time.perf_counter()
         S = x.shape[0]
         dev, ch = self.device, self.chunk
+        if self._spare <= 0:  # the dense layers' short-lived tensors take 1.5 GiB at 16384 rows: a small card does fewer rows at a time
+            ch = min(ch, 4096 if self._spare > -2 * 1024**3 else 2048)
         if self.step_idx == 0 and self.first_step_keep is not None:
             keep_frac = self.first_step_keep
         else:
