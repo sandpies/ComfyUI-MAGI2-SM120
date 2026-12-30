@@ -40,7 +40,7 @@ There is no turbo workflow on purpose: in our first try at 720p (6 steps), the c
    git clone https://github.com/sandpies/ComfyUI-MAGI2-SM120
    ```
    The same pack is on Hugging Face: `git clone https://huggingface.co/sandpies/ComfyUI-MAGI2-SM120`
-2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It shows your drives, asks a few questions, tells you what it will do, and then does it: Sand AI's code, the Python packages, FlashInfer, the model and the FP8 pack. Stop it whenever you like; run it again and it goes on from there.
+2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It shows your drives, asks a few questions, tells you what it will do, and then does it: Sand AI's code, the model and the FP8 pack. **No pip packages:** ComfyUI's own Python has everything it needs. Stop it whenever you like; run it again and it goes on from there.
 3. Start ComfyUI, open a workflow from `workflows/`, drop your references on the board (or leave it empty for plain text-to-video) and queue. Go make tea. Not coffee: tea takes longer to steep.
 
 ### One SSD or two?
@@ -75,14 +75,12 @@ Run these in the pack folder, with ComfyUI's own Python:
 
 ```powershell
 git clone https://github.com/SandAI-org/MAGI-2
-python -m pip install -r requirements.txt
-python -m pip install --no-deps --target D:/fi078 flashinfer-python==0.7.8
 copy paths.example.json paths.json
 python download_models.py
 python engine/fp8_dense.py --pack
 ```
 
-Fill in `paths.json` before the download: `checkpoint` is the model folder, `checkpoint_2` the second SSD (or empty), `libraries` the FlashInfer folder. FlashInfer gets its own short folder because its long file names break Windows' path limit.
+Fill in `paths.json` before the download: `checkpoint` is the model folder, `checkpoint_2` the second SSD (or empty).
 
 </details>
 
@@ -92,10 +90,10 @@ Fill in `paths.json` before the download: `checkpoint` is the model folder, `che
 - **Nothing is drawn twice:** drafts and finished full-size steps are kept in `output/magi2_drafts`. If decoding runs out of memory, press Run again and only the decoding is repeated. Delete the folder whenever you want the space back.
 - **Cancel works between steps,** and the progress bar counts them.
 - **Two-stage vs 16-step:** stills are clean with zero ghosting; expect slightly softer fine detail and audio ~5 dB quieter (audio finishes during the 8 draft steps). Bump `full_steps` to `6` if you want extra bite.
-- **Memory hand-over:** the text encoder and the video model never sit in RAM together. A new prompt lets the video model go first; it comes back when sampling starts.
+- **Memory hand-over:** a new prompt lets the video model go first; it comes back when sampling starts. The 27B text encoder is read from the SSD layer by layer, so it needs about 5 GB of GPU memory and hardly any RAM.
 - **Reader queue (`8 × 8 MiB`):** capped deliberately so Windows keeps responding while streaming `243 GiB` of experts per step. Pushing it to `QD=32` turns your desktop into a museum exhibit.
 - **LoRA caveat:** early WIP distill checkpoints can still look rough at `720p` even in runtime FP32 mode. Don't blame the engine first.
-- **Console noise:** FlashInfer/CUTLASS `DSLDeprecationWarning` spam is silenced on import; real import errors still dump verbatim.
+- **Compiled GPU code:** the kernels are in `engine/compiled`, built for SM120 cards only. Coming from an older version? FlashInfer, triton, CUTLASS and accelerate are not used by this pack any more.
 
 ## License
 
@@ -104,7 +102,7 @@ The model and everything built on it, this pack included, falls under the **MAGI
 ## Credits
 
 - **Sand AI** — `MAGI-2` (482B MoE joint audio-video model, released under the MAGI Model Community License v1.0 — check license terms before redistributing or commercial use).
-- **FlashInfer** & **SystemPanic** — SM120 sparse attention / `b12x` MoE kernels and `flashinfer-windows` builds.
+- **FlashInfer** & **SystemPanic** — SM120 sparse attention / `b12x` MoE kernels (Apache-2.0; shipped compiled in `engine/compiled`).
 - **ELEZIOR** — publicly described the two-stage pixel-enlarge recipe (*MAGI-2 Omega Super Fast*). Implementation here is clean-room.
 - **Wan-AI** & **earlab** — `Wan2.2_VAE` and `EAR_VAE`.
 - **Alissonerdx** — `MAGI-2-ComfyUI` community quantization / `DISTILL_LORAS.md` research.

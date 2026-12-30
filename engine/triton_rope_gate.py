@@ -9,11 +9,11 @@ Replaces chunked eager PyTorch:
 from __future__ import annotations
 
 import torch
-import triton
-import triton.language as tl
+import gpu_code
+from gpu_code import tl
 
 
-@triton.jit
+@gpu_code.jit
 def _gather_rope_kernel(
     X_ptr,       # [S, H, 128] bf16 (in perm order)
     IDX_ptr,     # [S] int64 (inv_perm)
@@ -48,7 +48,7 @@ def _gather_rope_kernel(
     tl.store(o_base + 96 + offs32, tail)
 
 
-@triton.jit
+@gpu_code.jit
 def _gather_sigmoid_gate_kernel(
     AO_ptr,      # [S, HQ, 128] bf16 (in seq order)
     IDX_ptr,     # [S] int64 (perm)
@@ -69,7 +69,7 @@ def _gather_sigmoid_gate_kernel(
     tl.store(OUT_ptr + (row * HQ + h_blk) * 128 + offs, (val * g).to(tl.bfloat16))
 
 
-@triton.jit
+@gpu_code.jit
 def _rmsnorm_gather_rope_kernel(
     X_ptr,       # [S, H, 128] bf16 (possibly strided view into qkv!)
     W_ptr,       # [128] or [3, 128] bf16/fp32

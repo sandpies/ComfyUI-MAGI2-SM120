@@ -32,6 +32,7 @@ import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
 import model_check
 import prompt_cache_key as pck
+import text_stream
 import two_stage_core as ts_core
 import wan_decode
 from inference.common.magi2_config import DataProxyConfig
@@ -119,6 +120,7 @@ def _release_engine() -> None:
         eng.lora_bank = None
         eng.close()
         del eng
+        gwin.flash_kernels.forget_rooms()
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -337,7 +339,7 @@ def _encode_groups(
     _release_engine()  # both models at once do not fit in 64 GB
     with _without_docstring_noise():
         import transformers.models.qwen3_vl.video_processing_qwen3_vl  # noqa: F401
-        from transformers import AutoProcessor, Qwen3_5Model
+        from transformers import AutoProcessor
     from inference.model.text_encoder import FEATURE_LAYER, JointTextEncoder
     from inference.model.vae2_2 import get_vae2_2
 
@@ -345,35 +347,28 @@ def _encode_groups(
     te = object.__new__(JointTextEncoder)
     te.device, te.offload = dev, False
     te.processor = AutoProcessor.from_pretrained(text_encoder_dir, local_files_only=True)
-    te.model = (
-        Qwen3_5Model.from_pretrained(
-            text_encoder_dir,
-            dtype=torch.bfloat16,
-            attn_implementation="sdpa",
-            device_map="auto",
-            max_memory={0: "24GiB", "cpu": "36GiB"},
-            local_files_only=True,
-        )
-        .eval()
-        .requires_grad_(False)
-    )
-    inputs, prompt_start = te._inputs(prompt, groups)
-    inputs = {
-        k: (v if k.startswith("pixel_values") else v.to(dev))
-        for k, v in inputs.items()
-        if isinstance(v, torch.Tensor)
-    }
-    with torch.inference_mode():
-        embeds, positions = te._embed(inputs)
-        res = te.model(
-            inputs_embeds=embeds,
-            position_ids=positions,
-            attention_mask=inputs["attention_mask"],
-            use_cache=False,
-            output_hidden_states=[FEATURE_LAYER],
-        )
-        feat = res.hidden_states[-3][0, prompt_start:].to(device="cpu", dtype=torch.bfloat16)
-    del te
+    encoder = text_stream.open_encoder(text_encoder_dir)
+    te.model = encoder.model
+    try:
+        inputs, prompt_start = te._inputs(prompt, groups)
+        inputs = {
+            k: (v if k.startswith("pixel_values") else v.to(dev))
+            for k, v in inputs.items()
+            if isinstance(v, torch.Tensor)
+        }
+        with torch.inference_mode():
+            embeds, positions = te._embed(inputs)
+            res = te.model(
+                inputs_embeds=embeds,
+                position_ids=positions,
+                attention_mask=inputs["attention_mask"],
+                use_cache=False,
+                output_hidden_states=[FEATURE_LAYER],
+            )
+            feat = res.hidden_states[-3][0, prompt_start:].to(device="cpu", dtype=torch.bfloat16)
+    finally:
+        encoder.close()
+    del te, encoder
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -677,8 +672,7 @@ def _look_of(engine: EngineHandle) -> list:
     fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
     lora = [*drafts.file_print(engine.lora[0]), engine.lora[1]] if engine.lora else None
     code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
-    kernels = getattr(sys.modules.get("flashinfer"), "__version__", "")
-    return [code, kernels, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
+    return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
 
 
 MAX_FILM = 280_000  # video tokens of a 12 s film at 25 fps in 720p

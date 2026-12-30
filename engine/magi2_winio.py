@@ -124,7 +124,10 @@ class AlignedHostBuffer:
             self.ptr = 0
 
     def __del__(self):
-        self.close()
+        try:
+            self.close()
+        except Exception:  # Python is shutting down: Windows takes the memory back itself
+            pass
 
 
 def read_unbuffered_overlapped(

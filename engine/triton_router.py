@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
-import triton
-import triton.language as tl
+import gpu_code
+from gpu_code import tl
 
 
-@triton.jit
+@gpu_code.jit
 def _router_sigmoid_topk8_kernel(
     LOGITS_ptr,  # [M, 256] fp32
     BIAS_ptr,    # [256] fp32
@@ -57,7 +57,7 @@ def _router_sigmoid_topk8_kernel(
     tl.store(PR_ptr + row * K + k_offs, pvals * inv_norm)
 
 
-@triton.jit
+@gpu_code.jit
 def _router_all_heads_kernel(
     LOGITS_ptr,  # [H, M, 256] fp32
     BIAS_ptr,    # [H, 256] fp32
