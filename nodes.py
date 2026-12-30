@@ -29,6 +29,7 @@ from server import PromptServer
 from . import drafts, omni_refs, tooltips
 
 import generate_magi2_win as gwin
+import magi2_refiner as refiner_core
 import model_check
 import prompt_cache_key as pck
 import two_stage_core as ts_core
@@ -552,6 +553,17 @@ async def _compose_route(request):
         return web.json_response({"error": str(e)}, status=400)
 
 
+REFINER_OFF, REFINER_ON = "Off", "1080p, 25 fps (1 step)"
+
+
+def _refiner_ready(engine, resolution: str, fps: float) -> None:
+    if resolution != "540p" or fps != 12.5:
+        raise ValueError("The Refiner makes a 540p film at 12.5 fps larger. Set the resolution to 540p and the fps to 12.5, or turn the Refiner off.")
+    lost = refiner_core.missing(engine.settings["c_root"])
+    if lost:
+        raise ValueError("The Refiner needs these files, which are not there yet:\n" + "\n".join(lost))
+
+
 class Magi2SM120Sampler:
     CATEGORY = "MAGI-2 SM120"
     RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
@@ -577,6 +589,7 @@ class Magi2SM120Sampler:
             "optional": {
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
                 "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
+                "refiner": ([REFINER_OFF, REFINER_ON], {"default": REFINER_OFF}),
             },
         }
 
@@ -595,7 +608,10 @@ class Magi2SM120Sampler:
         fbc_max_consec: int,
         out_mp4: str = "",
         decoder: str = wan_decode.TURBO,
+        refiner: str = REFINER_OFF,
     ):
+        if refiner == REFINER_ON:
+            _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
         bar = comfy.utils.ProgressBar(steps)
         name = "full_" + drafts.digest([film.about, seed, fbc_v_thresh, fbc_a_thresh, fbc_max_consec])
@@ -614,6 +630,8 @@ class Magi2SM120Sampler:
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
             skips = _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
+        if refiner == REFINER_ON:
+            video = film.refined(name, video, aspect_ratio, seed)
         return film.result(video, audio, out_mp4, decoder)
 
 
@@ -718,29 +736,41 @@ class _Film:
         print(f"[magi2-draft] seed {seed}: drawn in {time.perf_counter() - t0:.1f}s", flush=True)
         return {"name": name, "seed": seed, "video": video.cpu(), "audio": audio.cpu()}
 
+    def refined(self, name: str, video, aspect_ratio: str, seed: int) -> torch.Tensor:
+        """The finished film larger and with twice the frames, by the Refiner. Kept on disk like the film itself."""
+        w, h = refiner_core.SIZES[aspect_ratio]
+        self.fps = 25.0  # from here on: the sound keeps its length, the pictures come twice as often
+        got = self.store.load(f"{name}.refined", "video")
+        if got is not None:
+            print("[magi2-refiner] kept from before", flush=True)
+            return got["video"]
+        _free_gpu()
+        t0 = time.perf_counter()
+        bar = comfy.utils.ProgressBar(refiner_core.LAYERS)
+        noise = lambda shape: sample_noise(shape, seed=seed, stream="refiner_video", device=self.dev)  # noqa: E731
+        torch.cuda.reset_peak_memory_stats()
+        video = refiner_core.refine(self.handle.settings["c_root"], video.to(self.dev), self.cond["text"], w, h, noise, lambda: bar.update(1))
+        print(f"[magi2-refiner] {w} x {h}, 25 fps in {time.perf_counter() - t0:.1f}s, up to {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB", flush=True)
+        self.store.save(f"{name}.refined", video=video)
+        torch.cuda.empty_cache()
+        return video
+
     def frames(self, video, decoder: str = wan_decode.TURBO) -> torch.Tensor:
         """A latent film as [F, H, W, 3] pictures in 0..1, on the CPU."""
         _free_gpu()
         t0 = time.perf_counter()
+        stop = comfy.model_management.throw_exception_if_processing_interrupted
         if decoder == wan_decode.WAN:
             vae = wan_decode.load(os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev)
-            stop = comfy.model_management.throw_exception_if_processing_interrupted
-            chunks = [p.mul_(0.5).add_(0.5).permute(1, 2, 3, 0).cpu() for p in wan_decode.pieces(vae, video.to(self.dev, torch.float32), stop)]
-            del vae
-            torch.cuda.empty_cache()
-            print(f"[magi2-node] decoded with Wan 2.2 (full) in {time.perf_counter() - t0:.1f}s", flush=True)
-            return torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(self.fps), dim=0)
-        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
-        with torch.no_grad():
-            vo = turbo.decode(video[None].to(self.dev, torch.bfloat16))[0]
-            chunks = [
-                vo[:, st : st + 16].float().mul(0.5).add(0.5).clamp(0, 1).permute(1, 2, 3, 0).cpu()
-                for st in range(0, vo.shape[1], 16)
-            ]
-        del turbo, vo
+            video, decode = video.to(self.dev, torch.float32), lambda part: wan_decode.pieces(vae, part, stop)
+        else:
+            vae = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
+            video, decode = video.to(self.dev, torch.bfloat16), lambda part: wan_decode.turbo_pieces(vae, part, stop)
+        out = wan_decode.film(decode, video, tail_frames(self.fps))
+        del vae, decode
         torch.cuda.empty_cache()
-        print(f"[magi2-node] decoded with TurboVAED (fast) in {time.perf_counter() - t0:.1f}s", flush=True)
-        return torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(self.fps), dim=0)
+        print(f"[magi2-node] decoded with {decoder} in {time.perf_counter() - t0:.1f}s", flush=True)
+        return out
 
     def sound(self, audio) -> tuple[torch.Tensor, int]:
         avae = AudioVAE(gwin.AUDIO_VAE_DIR, gwin.AUDIO_STATS, self.dev)

@@ -58,6 +58,7 @@ FIELDS = {
     "first_seed": "Seed of the first draft. The next ones count up from it. New seeds on the board moves on for you.",
     "picked": "The draft that goes on to full size. Press Finish this one on the board; until then nothing else runs.",
     "decoder": "Turns the finished film into pictures. TurboVAED is quick, Wan 2.2 is the full decoder: slower, with more fine detail. Change only this and press Run: the steps are kept, only the decoding is done again.",
+    "refiner": "Makes the finished film larger and smoother: 540p at 12.5 fps becomes 1920 x 1088 at 25 fps, in one extra step. It redraws fine detail, so small faces can change a little. Switch it on for a film you already made and only this part is run.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
 }
 
