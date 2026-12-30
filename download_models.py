@@ -21,7 +21,7 @@ META = ["audio_latent_stats.safetensors", "config.json", "configs.json", "config
 EXTRAS = ("text_encoder", "vae", "turbo_vae", "ear_vae", "loras")
 ONE, FIRST, SECOND = 385, 270, 120  # GB, with the 24 GB FP8 pack
 MAIN = "model-00001-of-00037.safetensors"  # everything but the experts, 37 GB. With packed experts only the FP8 pack made from it stays.
-PACKED_REPO = "sandpies/magi2-exp-01"
+PACKED_REPO = "sandpies/MAGI-2-Tied-Experts"
 PACKED = {"small": ("packed_experts_small", 218), "big": ("packed_experts", 268)}  # name in <folder>/experts -> (folder in the repo, GB for everything)
 
 

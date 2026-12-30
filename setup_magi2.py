@@ -99,7 +99,7 @@ def choose_experts() -> str:
     print(f"  1 = small: about {download_models.PACKED['small'][1]} GB in all, the least to read in every step")
     print(f"  2 = big:   about {download_models.PACKED['big'][1]} GB in all, closer to the original")
     print(f"  3 = NVFP4: about {download_models.ONE} GB in all, can be split over two SSDs")
-    return {"1": "small", "2": "big", "3": "nvfp4"}[ask("1, 2 or 3", ("1", "2", "3"), "3")]
+    return {"1": "small", "2": "big", "3": "nvfp4"}[ask("1, 2 or 3", ("1", "2", "3"), "1")]
 
 
 def choose(drives: list[dict], experts: str = "nvfp4") -> tuple[str, str]:
