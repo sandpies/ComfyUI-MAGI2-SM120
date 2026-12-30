@@ -40,10 +40,29 @@ There is no turbo workflow on purpose: in our first try at 720p (6 steps), the c
    git clone https://github.com/sandpies/ComfyUI-MAGI2-SM120
    ```
    The same pack is on Hugging Face: `git clone https://huggingface.co/sandpies/ComfyUI-MAGI2-SM120`
-2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It shows your drives, asks a few questions, tells you what it will do, and then does it: Sand AI's code, the model and the FP8 pack. **No pip packages:** ComfyUI's own Python has everything it needs. Stop it whenever you like; run it again and it goes on from there.
+2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It shows your drives, asks a few questions (which experts, which folder), tells you what it will do, and then does it: Sand AI's code, the model and the FP8 pack. **No pip packages:** ComfyUI's own Python has everything it needs. Stop it whenever you like; run it again and it goes on from there.
 3. Start ComfyUI, open a workflow from `workflows/`, drop your references on the board (or leave it empty for plain text-to-video) and queue. Go make tea. Not coffee: tea takes longer to steep.
 
+### Which experts?
+
+Most of MAGI-2 is its experts: 463 billion of the 482 billion numbers. They do not fit in memory, so every step reads them from the SSD. The setup asks which version you want:
+
+| | Small | Big | NVFP4 |
+| --- | --- | --- | --- |
+| Whole install | about **218 GB** | about **268 GB** | about **385 GB** |
+| Experts | 133 GB, 2.3 bits each | 181 GB, 3.1 bits each | 261 GB |
+| 5 s at `896x512`, 12.5 fps, per step | about **13 s** | not measured yet | about **26 s** |
+| SSDs | one | one | one or two |
+
+- Small and big are our own packed format: made from the NVFP4 weights, fitted on recorded films and unpacked on the card while it renders.
+- Times are from one PC with an RTX 5090 and one fast Gen5 SSD. A slower SSD makes every version slower, NVFP4 the most.
+- Kept to 12 GB of card memory, the same PC needs about 14 s a step with small. It has not been tried on a real 12 or 16 GB card yet.
+- The compiled kernels are for the 50 series (SM120) only.
+- Already have the pack? Run the setup again and choose another version. They can live side by side, and the loader's **experts** list switches between them.
+
 ### One SSD or two?
+
+This is for NVFP4 only.
 
 | | 1 SSD | 2 SSDs |
 | --- | --- | --- |
@@ -61,7 +80,8 @@ The **Model** box can stay empty: it then uses the folders from the setup. To us
 
 ```text
 magi2_ckpt/
-  base/            the video model (model-00001 ... model-00037), plus the FP8 pack
+  base/            the video model (model-00001 ... model-00037), plus the FP8 pack. With small or big: only the FP8 pack and the small files
+  experts/small/   or experts/big/: experts_L02 ... experts_L37
   text_encoder/    Qwen3.5-27B
   vae/  turbo_vae/  ear_vae/
   loras/           optional
