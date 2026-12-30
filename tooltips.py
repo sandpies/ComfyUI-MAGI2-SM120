@@ -53,6 +53,10 @@ FIELDS = {
     "full_shift": "How the full-size steps are spread. Higher spends more of them early, on the big shapes.",
     "hold": "How firmly each full-size step keeps the light and colour of the small version, one number per step. 1 = fully, 0 = free. The last number counts for any further steps.",
     "hold_sigma": "How broad that light and colour is. Higher holds only the overall mood, lower also holds smaller shapes.",
+    "draft": "From the Drafts node.",
+    "drafts": "How many small versions to make, each with its own seed. They are drawn one after the other and kept, so a draft you already have costs nothing.",
+    "first_seed": "Seed of the first draft. The next ones count up from it. New seeds on the board moves on for you.",
+    "picked": "The draft that goes on to full size. Press Finish this one on the board; until then nothing else runs.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
 }
 
@@ -64,11 +68,14 @@ NODES = {
     "Magi2SM120LoadCond": "Loads a saved prompt file by hand. The prompt node already reuses them by itself.",
     "Magi2SM120Sampler": "Makes the video in one full-size pass. Use it with the turbo LoRA (6 to 8 steps), or without one at 16 steps.",
     "Magi2SM120TwoStageSampler": "Makes a small version first, then redraws it at full size. The fast way without a LoRA.",
+    "Magi2SM120DraftBoard": "Makes several small versions first and waits. You play them, pick one, and only that one is made at full size.",
+    "Magi2SM120FinishDraft": "Redraws the draft you picked at full size. The sound is the one you heard in the draft.",
 }
 
 OUTPUTS = {
     "engine": "Connect to the LoRA node or a sampler.",
     "cond": "Connect to the sampler.",
+    "draft": "The draft you picked. Connect to Finish Draft.",
     "full_prompt": "The complete prompt that was sent, with the reference lines.",
     "images": "The frames of the video.",
     "audio": "The sound that belongs to it, in stereo.",

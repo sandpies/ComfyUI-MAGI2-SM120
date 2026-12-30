@@ -21,6 +21,8 @@ Benchmarked against a **64 GB RAM simulated limit** — because apparently suffe
 | `MAGI-2 SM120 LoRA` | `Magi2SM120LoraLoader` | Pick a LoRA from `<c_root>/loras` or `ComfyUI/models/loras` (files with `magi` in the name). Applied unmerged, so it is safe on FP8. Bypass it to render without. |
 | `MAGI-2 SM120 Load Cached Cond` | `Magi2SM120LoadCond` | Skips loading a 27B text encoder just to change a seed. Thank yourself later. |
 | `MAGI-2 SM120 Two-Stage Sampler` | `Magi2SM120TwoStageSampler` | 8 draft + pixel enlarge + 4 full-size refinement steps. The sane default. |
+| `MAGI-2 SM120 Drafts` | `Magi2SM120DraftBoard` | Draws several small drafts, one seed each, and waits. Play them with sound on the node and press **Finish this one**. |
+| `MAGI-2 SM120 Finish Draft` | `Magi2SM120FinishDraft` | Redraws the picked draft at full size, with the same sound. |
 | `MAGI-2 SM120 Sampler` | `Magi2SM120Sampler` | Classic 16-step single-pass reference (slower, sharper baseline). |
 
 Ready-to-drop workflows:
@@ -86,6 +88,9 @@ Fill in `paths.json` before the download: `checkpoint` is the model folder, `che
 
 ## Quick notes & known grief
 
+- **Pick before you pay:** `workflows/magi2_sm120_drafts_720p.json` makes only the small drafts first. Full size is spent on the one you like.
+- **Nothing is drawn twice:** drafts and finished full-size steps are kept in `output/magi2_drafts`. If decoding runs out of memory, press Run again and only the decoding is repeated. Delete the folder whenever you want the space back.
+- **Cancel works between steps,** and the progress bar counts them.
 - **Two-stage vs 16-step:** stills are clean with zero ghosting; expect slightly softer fine detail and audio ~5 dB quieter (audio finishes during the 8 draft steps). Bump `full_steps` to `6` if you want extra bite.
 - **Memory hand-over:** the text encoder and the video model never sit in RAM together. A new prompt lets the video model go first; it comes back when sampling starts.
 - **Reader queue (`8 × 8 MiB`):** capped deliberately so Windows keeps responding while streaming `243 GiB` of experts per step. Pushing it to `QD=32` turns your desktop into a museum exhibit.

@@ -19,11 +19,13 @@ import pack_paths
 
 pack_paths.add_to_path()
 
+import comfy.utils
 import folder_paths
 from aiohttp import web
+from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import omni_refs, tooltips
+from . import drafts, omni_refs, tooltips
 
 import generate_magi2_win as gwin
 import model_check
@@ -118,13 +120,18 @@ def _release_engine() -> None:
         torch.cuda.empty_cache()
 
 
-def _engine_for(s: dict):
-    """The shared engine with these loader settings: built when missing or set up differently, else only retuned."""
+def gwin_paths(s: dict) -> None:
+    """Point the engine at this loader's folders. Enough for decoding: the model itself is not needed."""
     gwin.C_ROOT, gwin.D_ROOT = s["c_root"], s["d_root"]
     gwin.C_BASE, gwin.D_BASE = os.path.join(s["c_root"], "base"), os.path.join(s["d_root"], "base")
     gwin.TURBO_VAE_DIR = os.path.join(s["c_root"], "turbo_vae")
     gwin.AUDIO_VAE_DIR = os.path.join(s["c_root"], "ear_vae")
     gwin.AUDIO_STATS = os.path.join(gwin.C_BASE, "audio_latent_stats.safetensors")
+
+
+def _engine_for(s: dict):
+    """The shared engine with these loader settings: built when missing or set up differently, else only retuned."""
+    gwin_paths(s)
     drives = model_check.drive_list(s["c_root"], s["d_root"], s["drives"])
     first_keep = s["first_step_keep"] if s["first_step_keep"] > 0.0 else None
     fp8_ready = all(os.path.isfile(os.path.join(gwin.C_BASE, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
@@ -584,68 +591,217 @@ class Magi2SM120Sampler:
         fbc_max_consec: int,
         out_mp4: str = "",
     ):
-        engine = engine.ready()
-        dev = torch.device("cuda")
-        w, h = SIZES[resolution][aspect_ratio]
-        T, A = latent_lengths(seconds, fps, 4)
-        grid = (T, h // 16, w // 16)
-        text_dev = cond["text"].to(dev)
-        refs_dev = _build_refs(cond, dev)
+        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
+        bar = comfy.utils.ProgressBar(steps)
+        name = "full_" + drafts.digest([film.about, seed, fbc_v_thresh, fbc_a_thresh, fbc_max_consec])
+        got = film.store.load(name, "video", "audio")
+        if got is not None:
+            print("[magi2-node] all steps: kept from before, only decoding", flush=True)
+            bar.update(steps)
+            video, audio = got["video"], got["audio"]
+        else:
+            forward = film.forward(film.H, film.W, bar, fbc_v_thresh, fbc_a_thresh, fbc_max_consec)
+            sched = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
+            video = sample_noise((1, 48, film.T, film.H, film.W), seed=seed, stream="base_video", device=film.dev)[0]
+            audio = sample_noise((1, film.A, 64), seed=seed, stream="base_audio", device=film.dev)[0]
+            t0 = time.perf_counter()
+            video, audio = ts_core.run_draft(forward, video, audio, _shift(sched, 7.0), _shift(sched, 3.0))
+            film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
+            skips = _ENGINE_CACHE["engine"].total_skips
+            print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
+        return film.result(video, audio, out_mp4)
+
+
+# ---------------------------------------------------------------------------
+# Two stages: a small draft (movement and sound), then a full-size redraw. Each part is kept on disk.
+# ---------------------------------------------------------------------------
+
+_SHAPE_INPUTS = {
+    "resolution": (["720p", "540p"], {"default": "720p"}),
+    "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
+    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
+    "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5, "advanced": True}),
+    "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24, "advanced": True}),
+    "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05, "advanced": True}),
+}
+_FINISH_INPUTS = {
+    "full_steps": ("INT", {"default": 4, "min": 1, "max": 12}),
+    "start_t": ("FLOAT", {"default": 0.92, "min": 0.5, "max": 1.0, "step": 0.02, "advanced": True}),
+    "full_shift": ("FLOAT", {"default": 1.8, "min": 0.5, "max": 5.0, "step": 0.1, "advanced": True}),
+    "hold": ("STRING", {"default": "1,1,1,0.6", "advanced": True}),
+    "hold_sigma": ("FLOAT", {"default": 2.0, "min": 0.5, "max": 6.0, "step": 0.25, "advanced": True}),
+}
+
+
+def _store() -> drafts.Store:
+    return drafts.Store(folder_paths.get_output_directory())
+
+
+def _free_gpu() -> None:
+    if _ENGINE_CACHE["engine"] is not None:
+        _ENGINE_CACHE["engine"].invalidate_vram_cache()
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+def _look_of(engine: EngineHandle) -> list:
+    """Everything about the model that changes the picture. Speed and memory settings are left out on purpose."""
+    s = engine.settings
+    base = os.path.join(s["c_root"], "base")
+    ready = all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
+    fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
+    lora = [*drafts.file_print(engine.lora[0]), engine.lora[1]] if engine.lora else None
+    code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
+    kernels = getattr(sys.modules.get("flashinfer"), "__version__", "")
+    return [code, kernels, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
+
+
+class _Film:
+    """One prompt with one set of film settings: draws drafts by seed and finishes them."""
+
+    def __init__(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale):
+        torch._dynamo.config.disable = True
+        self.handle, self.cond, self.fps, self.steps = engine, cond, fps, draft_steps
+        self.dev = torch.device("cuda")
+        self.w, self.h = SIZES[resolution][aspect_ratio]
+        self.T, self.A = latent_lengths(seconds, fps, 4)
+        self.H, self.W = self.h // 16, self.w // 16
+        self.dh, self.dw = ts_core.draft_grid(self.H, self.W, draft_scale)
+        self.store = _store()
+        self.about = [_look_of(engine), drafts.cond_print(cond), self.T, self.A, self.dh, self.dw, float(fps), draft_steps]
+
+    def name(self, seed: int) -> str:
+        return drafts.digest([self.about, seed])
+
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1):
+        """The engine set up for one film of this size, from its first step."""
+        engine = self.handle.ready()
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
-        seq = Sequence(dpc, grid=grid, fps=fps, stride=4, audio_len=A, text=text_dev, refs=refs_dev, device=dev)
-        video = sample_noise((1, 48, *grid), seed=seed, stream="base_video", device=dev)[0]
-        audio = sample_noise((1, A, 64), seed=seed, stream="base_audio", device=dev)[0]
-
-        engine.step_idx = 0
-        engine.prev_l1_vid = None
-        engine.prev_l1_aud = None
-        engine.prev_out = None
-        engine.consec_skips = 0
-        engine.total_skips = 0
+        seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
+                       refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
+        engine.step_idx = engine.consec_skips = engine.total_skips = 0
+        engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
         engine.cur_v_gen = seq.V
-        engine.fbc_v_thresh = fbc_v_thresh
-        engine.fbc_a_thresh = fbc_a_thresh
-        engine.fbc_max_consec = fbc_max_consec
+        engine.fbc_v_thresh, engine.fbc_a_thresh, engine.fbc_max_consec = skip_v, skip_a, skip_row
 
-        schedule = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
-        v_ts, a_ts = _shift(schedule, 7.0), _shift(schedule, 3.0)
+        def step(video, tv, audio, ta):
+            out = seq.forward(engine, video, torch.full((self.T,), tv), audio, audio_t=ta)
+            bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
+            return out
+
+        return step
+
+    def draft(self, seed: int, bar) -> dict:
+        name = self.name(seed)
+        got = self.store.load(name, "video", "audio")
+        if got is not None:
+            print(f"[magi2-draft] seed {seed}: kept from before", flush=True)
+            bar.update(self.steps)
+            return {"name": name, "seed": seed, "video": got["video"], "audio": got["audio"]}
         t0 = time.perf_counter()
-        for i in range(steps):
-            vt = v_ts[i].repeat(T)
-            vv, va = seq.forward(engine, video, vt, audio, audio_t=float(a_ts[i]))
-            video = video - vv * (v_ts[i] - v_ts[i + 1]).to(dev)
-            audio = audio - va * (a_ts[i] - a_ts[i + 1]).to(dev)
-        print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={engine.total_skips})", flush=True)
+        forward = self.forward(self.dh, self.dw, bar)
+        sched = torch.linspace(1.0, 0.0, self.steps + 1, dtype=torch.float32)
+        video = sample_noise((1, 48, self.T, self.dh, self.dw), seed=seed, stream="base_video", device=self.dev)[0]
+        audio = sample_noise((1, self.A, 64), seed=seed, stream="base_audio", device=self.dev)[0]
+        video, audio = ts_core.run_draft(forward, video, audio, ts_core.shift(sched, 7.0), ts_core.shift(sched, 3.0))
+        self.store.save(name, video=video, audio=audio)
+        print(f"[magi2-draft] seed {seed}: drawn in {time.perf_counter() - t0:.1f}s", flush=True)
+        return {"name": name, "seed": seed, "video": video.cpu(), "audio": audio.cpu()}
 
-        # Free VRAM cache before VAE decode so 720p decode has full headroom; auto-rebuilds in ~1s next render.
-        engine.invalidate_vram_cache()
-        gc.collect()
-        torch.cuda.empty_cache()
-        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, dev, torch.bfloat16)
+    def frames(self, video) -> torch.Tensor:
+        """A latent film as [F, H, W, 3] pictures in 0..1, on the CPU."""
+        _free_gpu()
+        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
         with torch.no_grad():
-            vo = turbo.decode(video[None].to(dev, torch.bfloat16))[0]
+            vo = turbo.decode(video[None].to(self.dev, torch.bfloat16))[0]
             chunks = [
                 vo[:, st : st + 16].float().mul(0.5).add(0.5).clamp(0, 1).permute(1, 2, 3, 0).cpu()
                 for st in range(0, vo.shape[1], 16)
             ]
-            imgs_t = torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(fps), dim=0)
         del turbo, vo
         torch.cuda.empty_cache()
+        return torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(self.fps), dim=0)
 
-        avae = AudioVAE(gwin.AUDIO_VAE_DIR, gwin.AUDIO_STATS, dev)
+    def sound(self, audio) -> tuple[torch.Tensor, int]:
+        avae = AudioVAE(gwin.AUDIO_VAE_DIR, gwin.AUDIO_STATS, self.dev)
         with torch.no_grad():
-            wav_ct = avae.decode(audio).float().cpu()  # [C, samples]
+            wav = avae.decode(audio.to(self.dev)).float().cpu()  # [C, samples]
         sr = int(avae.sample_rate)
         del avae
         torch.cuda.empty_cache()
+        return wav, sr
 
+    def write_clip(self, path: str, images, wav, sr) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        save_video(path, (images.numpy() * 255.0).clip(0, 255).astype(np.uint8), self.fps, wav.T.numpy(), sr)
+
+    def clip(self, draft: dict) -> str:
+        """The draft as an mp4 for the board."""
+        if not self.store.has_clip(draft["name"]):
+            gwin_paths(self.handle.settings)
+            aside = self.store.path(draft["name"], "part.mp4")
+            self.write_clip(aside, self.frames(draft["video"]), *self.sound(draft["audio"]))
+            os.replace(aside, self.store.path(draft["name"], "mp4"))
+        return f"{draft['name']}.mp4"
+
+    def _enlarged(self, draft: dict, vae_file: str) -> torch.Tensor:
+        """The draft at full size, through real pictures: enlarging the latent itself gave ghosts."""
+        name = f"{draft['name']}.big_{drafts.digest([self.H, self.W, drafts.file_print(vae_file)], 8)}"
+        got = self.store.load(name, "video")
+        if got is not None:
+            return got["video"].to(self.dev)
+        _free_gpu()
+        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
+        with torch.no_grad():
+            pixels = turbo.decode(draft["video"][None].to(self.dev, torch.bfloat16))[0].float().clamp_(-1, 1).cpu()
+        del turbo
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        from inference.model.vae2_2 import get_vae2_2
+        vae = get_vae2_2(vae_file, self.dev, weight_dtype=torch.float32)
+        with torch.no_grad():
+            big = vae.encode(ts_core.enlarge(pixels, self.h, self.w, self.dev)[None].to(self.dev, torch.float32))[0].float()
+        del vae, pixels
+        gc.collect()
+        torch.cuda.empty_cache()
+        self.store.save(name, video=big)
+        return big
+
+    def finish(self, draft: dict, bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4=""):
+        gwin_paths(self.handle.settings)
+        vae_file = wan_vae_path.strip() or os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth")
+        hold_vals = [float(v) for v in hold.split(",") if v.strip()]
+        how = [self.H, self.W, drafts.file_print(vae_file), full_steps, start_t, full_shift, hold_vals, hold_sigma]
+        name = f"{draft['name']}.final_{drafts.digest(how, 8)}"
+        got = self.store.load(name, "video")
+        if got is not None:
+            print("[magi2-draft] full-size steps: kept from before, only decoding", flush=True)
+            bar.update(full_steps)
+            video = got["video"]
+        else:
+            t0 = time.perf_counter()
+            big = self._enlarged(draft, vae_file)
+            t1 = time.perf_counter()
+            forward = self.forward(self.H, self.W, bar)
+            ts = ts_core.refine_times(full_steps, start_t, full_shift)
+            noise = sample_noise((1, 48, self.T, self.H, self.W), seed=draft["seed"], stream="refine_video", device=self.dev)[0]
+            video = ts_core.run_refine(forward, big, noise, draft["audio"].to(self.dev), ts, hold_vals, hold_sigma)
+            del noise, big, forward
+            self.store.save(name, video=video)  # before decoding: running out of memory there costs nothing
+            print(f"[magi2-2stage] enlarge {t1 - t0:.1f}s | full {time.perf_counter() - t1:.1f}s", flush=True)
+
+        return self.result(video, draft["audio"], out_mp4)
+
+    def result(self, video, audio, out_mp4: str = "") -> tuple:
+        """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4."""
+        gwin_paths(self.handle.settings)
+        images = self.frames(video)
+        wav, sr = self.sound(audio)
         mp4_out = out_mp4.strip()
         if mp4_out:
-            os.makedirs(os.path.dirname(os.path.abspath(mp4_out)), exist_ok=True)
-            frames_u8 = (imgs_t.numpy() * 255.0).clip(0, 255).astype(np.uint8)
-            save_video(mp4_out, frames_u8, fps, wav_ct.T.numpy(), sr)
-
-        return (imgs_t, {"waveform": wav_ct.unsqueeze(0), "sample_rate": sr}, float(fps), mp4_out)
+            self.write_clip(mp4_out, images, wav, sr)
+        return (images, {"waveform": wav.unsqueeze(0), "sample_rate": sr}, float(self.fps), mp4_out)
 
 
 class Magi2SM120TwoStageSampler:
@@ -662,17 +818,8 @@ class Magi2SM120TwoStageSampler:
             "required": {
                 "engine": ("MAGI2_ENGINE",),
                 "cond": ("MAGI2_COND",),
-                "resolution": (["720p", "540p"], {"default": "720p"}),
-                "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
-                "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5, "advanced": True}),
-                "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24, "advanced": True}),
-                "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05, "advanced": True}),
-                "full_steps": ("INT", {"default": 4, "min": 1, "max": 12}),
-                "start_t": ("FLOAT", {"default": 0.92, "min": 0.5, "max": 1.0, "step": 0.02, "advanced": True}),
-                "full_shift": ("FLOAT", {"default": 1.8, "min": 0.5, "max": 5.0, "step": 0.1, "advanced": True}),
-                "hold": ("STRING", {"default": "1,1,1,0.6", "advanced": True}),
-                "hold_sigma": ("FLOAT", {"default": 2.0, "min": 0.5, "max": 6.0, "step": 0.25, "advanced": True}),
+                **_SHAPE_INPUTS,
+                **_FINISH_INPUTS,
                 "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
             },
             "optional": {
@@ -681,119 +828,79 @@ class Magi2SM120TwoStageSampler:
             },
         }
 
-    def sample(
-        self,
-        engine,
-        cond: dict,
-        resolution: str,
-        aspect_ratio: str,
-        seconds: float,
-        fps: float,
-        draft_steps: int,
-        draft_scale: float,
-        full_steps: int,
-        start_t: float,
-        full_shift: float,
-        hold: str,
-        hold_sigma: float,
-        seed: int,
-        wan_vae_path: str = "",
-        out_mp4: str = "",
-    ):
-        engine = engine.ready()
-        torch._dynamo.config.disable = True
-        vae_file = wan_vae_path.strip() or os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth")
-        dev = torch.device("cuda")
-        w, h = SIZES[resolution][aspect_ratio]
-        T, A = latent_lengths(seconds, fps, 4)
-        H, W = h // 16, w // 16
-        dh, dw = ts_core.draft_grid(H, W, draft_scale)
-        hold_vals = [float(v) for v in hold.split(",") if v.strip()]
+    def sample(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, full_steps, start_t,
+               full_shift, hold, hold_sigma, seed, wan_vae_path="", out_mp4=""):  # fmt: skip
+        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
+        bar = comfy.utils.ProgressBar(draft_steps + full_steps)
+        return film.finish(film.draft(seed, bar), bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4)
 
-        def _reset(v_gen: int):
-            engine.step_idx = engine.consec_skips = engine.total_skips = 0
-            engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
-            engine.cur_v_gen = v_gen
-            engine.fbc_v_thresh = 0.0
 
-        def _seq(grid):
-            refs = _build_refs(cond, dev)
-            dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
-            return Sequence(dpc, grid=grid, fps=fps, stride=4, audio_len=A, text=cond["text"].to(dev), refs=refs, device=dev)
+class Magi2SM120DraftBoard:
+    """Draws several small drafts and waits: only the one you pick goes on to full size."""
 
-        def _caller(seq):
-            def _fwd(video, tv, audio, ta):
-                return seq.forward(engine, video, torch.full((T,), tv), audio, audio_t=ta)
-            return _fwd
+    CATEGORY = "MAGI-2 SM120"
+    RETURN_TYPES = ("MAGI2_DRAFT",)
+    RETURN_NAMES = ("draft",)
+    FUNCTION = "draw"
+    OUTPUT_NODE = True
 
-        t0 = time.perf_counter()
-        seq_d = _seq((T, dh, dw))
-        _reset(seq_d.V)
-        sched = torch.linspace(1.0, 0.0, draft_steps + 1, dtype=torch.float32)
-        v_d = sample_noise((1, 48, T, dh, dw), seed=seed, stream="base_video", device=dev)[0]
-        a_d = sample_noise((1, A, 64), seed=seed, stream="base_audio", device=dev)[0]
-        small, audio = ts_core.run_draft(_caller(seq_d), v_d, a_d, ts_core.shift(sched, 7.0), ts_core.shift(sched, 3.0))
-        del seq_d, v_d
-        t_draft = time.perf_counter() - t0
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "engine": ("MAGI2_ENGINE",),
+                "cond": ("MAGI2_COND",),
+                **_SHAPE_INPUTS,
+                "drafts": ("INT", {"default": 2, "min": 1, "max": 8}),
+                # Not called "seed": ComfyUI would change that after every run, and the picked draft would be gone.
+                "first_seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 9}),
+                "picked": ("MAGI2_DRAFTBOARD", {"default": ""}),
+            },
+            "hidden": {"node_id": "UNIQUE_ID"},
+        }
 
-        t1 = time.perf_counter()
-        engine.invalidate_vram_cache()
-        gc.collect()
-        torch.cuda.empty_cache()
-        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, dev, torch.bfloat16)
-        with torch.no_grad():
-            pixels = turbo.decode(small[None].to(dev, torch.bfloat16))[0].float().clamp_(-1, 1).cpu()
-        del turbo, small
-        gc.collect()
-        torch.cuda.empty_cache()
+    def draw(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, drafts, first_seed,
+             picked="", node_id=None):  # fmt: skip
+        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
+        seeds = list(range(first_seed, first_seed + drafts))
+        names = [film.name(s) for s in seeds]
+        # A pick from another prompt or other settings is not used: nobody has seen the draft it would become.
+        lost = bool(picked) and picked not in names
+        bar = comfy.utils.ProgressBar(draft_steps * drafts)
+        shown, chosen = [], None
+        for name, seed in zip(names, seeds):
+            draft = film.draft(seed, bar)
+            shown.append({"id": name, "seed": seed, "file": film.clip(draft)})
+            state = {"drafts": shown, "total": drafts, "lost": lost}
+            PromptServer.instance.send_sync("magi2_drafts", {"node": node_id, **state}, PromptServer.instance.client_id)
+            if name == picked:
+                chosen = draft
+        _free_gpu()
+        result = {"film": film, "draft": chosen} if chosen else ExecutionBlocker(None)
+        return {"ui": {"magi2_drafts": [state]}, "result": (result,)}
 
-        from inference.model.vae2_2 import get_vae2_2
-        vae = get_vae2_2(vae_file, dev, weight_dtype=torch.float32)
-        with torch.no_grad():
-            big = vae.encode(ts_core.enlarge(pixels, h, w, dev)[None].to(dev, torch.float32))[0].float()
-        del vae, pixels
-        gc.collect()
-        torch.cuda.empty_cache()
-        t_mid = time.perf_counter() - t1
 
-        t2 = time.perf_counter()
-        seq_f = _seq((T, H, W))
-        _reset(seq_f.V)
-        ts = ts_core.refine_times(full_steps, start_t, full_shift)
-        noise = sample_noise((1, 48, T, H, W), seed=seed, stream="refine_video", device=dev)[0]
-        video = ts_core.run_refine(_caller(seq_f), big, noise, audio, ts, hold_vals, hold_sigma)
-        del seq_f, noise, big
-        t_full = time.perf_counter() - t2
-        print(f"[magi2-2stage] draft {t_draft:.1f}s | enlarge {t_mid:.1f}s | full {t_full:.1f}s", flush=True)
+class Magi2SM120FinishDraft:
+    """Redraws the picked draft at full size. The sound comes from the draft."""
 
-        engine.invalidate_vram_cache()
-        gc.collect()
-        torch.cuda.empty_cache()
-        turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, dev, torch.bfloat16)
-        with torch.no_grad():
-            vo = turbo.decode(video[None].to(dev, torch.bfloat16))[0]
-            chunks = [
-                vo[:, st : st + 16].float().mul(0.5).add(0.5).clamp(0, 1).permute(1, 2, 3, 0).cpu()
-                for st in range(0, vo.shape[1], 16)
-            ]
-            imgs_t = torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(fps), dim=0)
-        del turbo, vo
-        torch.cuda.empty_cache()
+    CATEGORY = "MAGI-2 SM120"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
+    RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
+    FUNCTION = "finish"
 
-        avae = AudioVAE(gwin.AUDIO_VAE_DIR, gwin.AUDIO_STATS, dev)
-        with torch.no_grad():
-            wav_ct = avae.decode(audio.to(dev)).float().cpu()
-        sr = int(avae.sample_rate)
-        del avae
-        torch.cuda.empty_cache()
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {"draft": ("MAGI2_DRAFT",), **_FINISH_INPUTS},
+            "optional": {
+                "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
+                "out_mp4": ("STRING", {"default": "", "advanced": True}),
+            },
+        }
 
-        mp4_out = out_mp4.strip()
-        if mp4_out:
-            os.makedirs(os.path.dirname(os.path.abspath(mp4_out)), exist_ok=True)
-            frames_u8 = (imgs_t.numpy() * 255.0).clip(0, 255).astype(np.uint8)
-            save_video(mp4_out, frames_u8, fps, wav_ct.T.numpy(), sr)
-
-        return (imgs_t, {"waveform": wav_ct.unsqueeze(0), "sample_rate": sr}, float(fps), mp4_out)
+    def finish(self, draft, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4=""):
+        bar = comfy.utils.ProgressBar(full_steps)
+        return draft["film"].finish(draft["draft"], bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4)
 
 
 NODE_CLASS_MAPPINGS = {
@@ -804,6 +911,8 @@ NODE_CLASS_MAPPINGS = {
     "Magi2SM120EncodeCond": Magi2SM120EncodeCond,
     "Magi2SM120Sampler": Magi2SM120Sampler,
     "Magi2SM120TwoStageSampler": Magi2SM120TwoStageSampler,
+    "Magi2SM120DraftBoard": Magi2SM120DraftBoard,
+    "Magi2SM120FinishDraft": Magi2SM120FinishDraft,
 }
 
 tooltips.apply(NODE_CLASS_MAPPINGS)
@@ -816,4 +925,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "Magi2SM120EncodeCond": "MAGI-2 SM120 Encode Prompt/Ref (wired)",
     "Magi2SM120Sampler": "MAGI-2 SM120 Sampler",
     "Magi2SM120TwoStageSampler": "MAGI-2 SM120 Two-Stage Sampler",
+    "Magi2SM120DraftBoard": "MAGI-2 SM120 Drafts",
+    "Magi2SM120FinishDraft": "MAGI-2 SM120 Finish Draft",
 }
