@@ -2,9 +2,11 @@
 Our own code, compiled on the PC it runs on. Queries and keys meet in INT8 (the scales sage_quant makes); the values stay BF16."""
 from __future__ import annotations
 
+import os
+
 import torch
 
-STAGES = 4  # key blocks in shared memory at once: one in use, the others on their way. 24 KB each
+STAGES = 2  # key blocks in shared memory at once: one in use, one on its way. 24 KB each; more was slower
 _SOURCE = r"""#define DEV static __device__ __forceinline__
 #define U_ _Pragma("unroll")
 typedef unsigned int u32; typedef signed char i8; typedef unsigned short u16;
@@ -77,6 +79,11 @@ extern "C" __global__ void attention(const i8* __restrict__ q, const i8* __restr
 }
 """
 _made = {}
+
+
+def wanted() -> bool:
+    """The RTX 50 series has a faster one, which no other card can run. MAGI2_ANY_CARD=1 uses this one there too, to test it."""
+    return os.environ.get("MAGI2_ANY_CARD", "") == "1" or torch.cuda.get_device_capability()[0] != 12
 
 
 def attention(q, k, v, q_scale, k_scale, q2k, keep: int, block_sizes=None):

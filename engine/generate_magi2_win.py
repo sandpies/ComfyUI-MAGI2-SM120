@@ -42,6 +42,7 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
+import any_attention
 import flash_kernels
 from expert_files import MmqFiles, Nvfp4Files, PackedFiles
 from expert_stream import ExpertStream, units_ahead
@@ -392,8 +393,11 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
         del qg, kg, vg
         q_i8, q_scale = quantize_sage_q_sm120(q_bhsd)
         k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True, block_sizes=counts)
+        if any_attention.wanted():
+            og, lse = any_attention.attention(q_i8, k_i8, v_bhsd, q_scale, k_scale, q2k, k_sel, counts)
+        else:
+            og, lse = flash_kernels.attention(q_i8, k_i8, v_f8, q_scale, k_scale, v_scale, q2k, k_sel, counts)
         del k_bhsd, v_bhsd
-        og, lse = flash_kernels.attention(q_i8, k_i8, v_f8, q_scale, k_scale, v_scale, q2k, k_sel, counts)
         del q_i8, k_i8, v_f8, q_scale, k_scale, v_scale
         k_corr = torch.cat([torch.einsum("bhsd,bkd->bhs", part.float(), k_mean.float()) for part in q_bhsd[:, :, :valid].split(32768, dim=2)], dim=2) * (HD ** -0.5)
         del q_bhsd, k_mean
