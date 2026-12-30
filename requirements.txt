@@ -1,5 +1,4 @@
 # ComfyUI already brings torch, numpy, transformers, safetensors, einops, pydantic, PyAV and more; they are left alone.
-accelerate  # only to load the text encoder
 triton-windows; platform_system == "Windows"
 # needed by FlashInfer, which the setup unpacks into its own folder
 apache-tvm-ffi>=0.1.11,<0.2
