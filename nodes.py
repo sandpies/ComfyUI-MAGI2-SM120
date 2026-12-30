@@ -1,4 +1,4 @@
-"""ComfyUI node wrappers around the verified Windows SM120 MAGI-2 engine."""
+"""ComfyUI node wrappers around the Windows MAGI-2 engine."""
 from __future__ import annotations
 
 import contextlib
@@ -218,7 +218,7 @@ def _lora_files() -> dict[str, str]:
 class Magi2SM120LoraLoader:
     """Puts a MAGI-2 LoRA on the engine, unmerged (safe on FP8). Sits between the loader and a sampler."""
 
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_ENGINE",)
     RETURN_NAMES = ("engine",)
     FUNCTION = "apply"
@@ -277,7 +277,7 @@ def _expert_folder(c_root: str, choice: str) -> str:
 
 
 class Magi2SM120Loader:
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_ENGINE",)
     RETURN_NAMES = ("engine",)
     FUNCTION = "load"
@@ -353,7 +353,7 @@ class Magi2SM120Loader:
 
 
 class Magi2SM120LoadCond:
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_COND",)
     RETURN_NAMES = ("cond",)
     FUNCTION = "load_cond"
@@ -479,7 +479,7 @@ def _encode_groups(
 
 
 class Magi2SM120EncodeCond:
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_COND",)
     RETURN_NAMES = ("cond",)
     FUNCTION = "encode"
@@ -551,7 +551,7 @@ class Magi2SM120EncodeCond:
 class Magi2SM120OmniEncode:
     """Prompt and references in one node: drop files on the board, slot numbers and reference lines are written for you."""
 
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_COND", "STRING")
     RETURN_NAMES = ("cond", "full_prompt")
     FUNCTION = "encode"
@@ -622,7 +622,7 @@ def _refiner_ready(engine, resolution: str, fps: float) -> None:
 
 
 class Magi2SM120Sampler:
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
     RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
     FUNCTION = "sample"
@@ -918,7 +918,7 @@ class _Film:
 class Magi2SM120TwoStageSampler:
     """Two-stage pixel-enlarge sampler (8 small draft + 4 full 720p steps; ~2x fewer full steps)."""
 
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
     RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
     FUNCTION = "sample"
@@ -950,7 +950,7 @@ class Magi2SM120TwoStageSampler:
 class Magi2SM120DraftBoard:
     """Draws several small drafts and waits: only the one you pick goes on to full size."""
 
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("MAGI2_DRAFT",)
     RETURN_NAMES = ("draft",)
     FUNCTION = "draw"
@@ -1003,7 +1003,7 @@ class Magi2SM120DraftBoard:
 class Magi2SM120FinishDraft:
     """Redraws the picked draft at full size. The sound comes from the draft."""
 
-    CATEGORY = "MAGI-2 SM120"
+    CATEGORY = "MAGI-2 Tied Experts"
     RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
     RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
     FUNCTION = "finish"
@@ -1039,13 +1039,13 @@ NODE_CLASS_MAPPINGS = {
 tooltips.apply(NODE_CLASS_MAPPINGS)
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "Magi2SM120Loader": "MAGI-2 SM120 Loader",
-    "Magi2SM120LoraLoader": "MAGI-2 SM120 LoRA",
-    "Magi2SM120LoadCond": "MAGI-2 SM120 Load Cached Cond",
-    "Magi2SM120OmniEncode": "MAGI-2 SM120 Omni Prompt + References",
-    "Magi2SM120EncodeCond": "MAGI-2 SM120 Encode Prompt/Ref (wired)",
-    "Magi2SM120Sampler": "MAGI-2 SM120 Sampler",
-    "Magi2SM120TwoStageSampler": "MAGI-2 SM120 Two-Stage Sampler",
-    "Magi2SM120DraftBoard": "MAGI-2 SM120 Drafts",
-    "Magi2SM120FinishDraft": "MAGI-2 SM120 Finish Draft",
+    "Magi2SM120Loader": "MAGI-2 Loader",
+    "Magi2SM120LoraLoader": "MAGI-2 LoRA",
+    "Magi2SM120LoadCond": "MAGI-2 Load Cached Cond",
+    "Magi2SM120OmniEncode": "MAGI-2 Omni Prompt + References",
+    "Magi2SM120EncodeCond": "MAGI-2 Encode Prompt/Ref (wired)",
+    "Magi2SM120Sampler": "MAGI-2 Sampler",
+    "Magi2SM120TwoStageSampler": "MAGI-2 Two-Stage Sampler",
+    "Magi2SM120DraftBoard": "MAGI-2 Drafts",
+    "Magi2SM120FinishDraft": "MAGI-2 Finish Draft",
 }

@@ -5,3 +5,5 @@ This is an unofficial community pack. It is not made, reviewed or endorsed by Sa
 engine/ is new code by sandpies. It runs the MAGI-2 inference code (cloned separately, unmodified) and follows its published model structure. Files from MAGI-2 included here: LICENSE only.
 
 engine/sage_quant.py is a changed copy of a file from FlashInfer 0.7.8, and attention*.cubin and experts_*.cubin in engine/compiled are compiled from FlashInfer 0.7.8 with NVIDIA's CUTLASS DSL. Copyright by the FlashInfer team, Apache License 2.0 (engine/compiled/LICENSE-FlashInfer-Apache-2.0.txt).
+
+tied_experts/ on Hugging Face is a modification based on the MAGI model: all expert weights are modified. They are made from the 4-bit weights of DAGroup-PKU/RBA-MAGI-2-NVFP4, not from the original BF16 weights.

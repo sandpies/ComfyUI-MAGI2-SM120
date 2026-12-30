@@ -1,4 +1,4 @@
-// The drafts board of "MAGI-2 SM120 Drafts": play the small drafts, pick one, and only that one is finished.
+// The drafts board of "MAGI-2 Drafts": play the small drafts, pick one, and only that one is finished.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 

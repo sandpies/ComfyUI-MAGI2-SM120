@@ -1,8 +1,8 @@
-# ComfyUI-MAGI2-SM120
+# MAGI-2 Tied Experts for ComfyUI
 
 Video with sound from **MAGI-2** (482 billion weights) on one **RTX 50 card**, in native Windows ComfyUI. The model is far too big for any graphics card, so most of it is read from your SSD in every step. This pack makes that part small and fast.
 
-- **[Tied Experts](https://huggingface.co/sandpies/MAGI-2-Tied-Experts):** our own packed format, 133 GB to read per step instead of 261 GB
+- **Tied Experts:** our own packed format for the largest part of the model, 133 GB to read per step instead of 261 GB
 - **Text to video**, or up to 50 pictures, 10 videos and 10 sounds as references
 - **Drafts:** look at several small versions with sound, finish only the one you like
 - **No pip packages:** ComfyUI's own Python has everything
@@ -39,16 +39,16 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 1. In `ComfyUI/custom_nodes`:
    ```powershell
-   git clone https://github.com/sandpies/ComfyUI-MAGI2-SM120
+   git clone https://github.com/sandpies/ComfyUI-MAGI2-Tied-Experts
    ```
 2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It asks which experts and which folder, then downloads everything. You can stop it and run it again; it goes on where it was.
 3. Start ComfyUI, open a workflow from the pack's `workflows` folder and queue.
 
-**Updating?** Run `git pull` in the pack folder and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
+**Updating from ComfyUI-MAGI2-SM120?** That is this pack under its old name. Run `git pull` in the folder you have and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
 
 ## Which experts?
 
-Small and big are the [Tied Experts](https://huggingface.co/sandpies/MAGI-2-Tied-Experts).
+Small and big are the Tied Experts. They are on [Hugging Face](https://huggingface.co/sandpies/ComfyUI-MAGI2-Tied-Experts), and the setup downloads the one you choose.
 
 | | Small | Big | NVFP4 |
 | --- | --- | --- | --- |
@@ -62,8 +62,8 @@ Small and big are the [Tied Experts](https://huggingface.co/sandpies/MAGI-2-Tied
 
 | File | What it does |
 | --- | --- |
-| `magi2_sm120_two_stage_720p.json` | 8 small steps, enlarge, 4 steps at 720p |
-| `magi2_sm120_drafts_720p.json` | Several small drafts; you pick one and only that is finished |
+| `magi2_two_stage_720p.json` | 8 small steps, enlarge, 4 steps at 720p |
+| `magi2_drafts_720p.json` | Several small drafts; you pick one and only that is finished |
 
 The turbo LoRA is not included and is switched off in both. For it, use the plain **Sampler** with 6 steps and the **LoRA** node.
 
@@ -121,7 +121,7 @@ The model and everything built on it, this pack included, is under the **MAGI Mo
 
 - **Sand AI:** MAGI-2
 - **DAGroup-PKU:** the NVFP4 weights that small and big are made from
-- **FlashInfer** and **SystemPanic:** SM120 attention and expert kernels (Apache-2.0), shipped compiled
+- **FlashInfer** and **SystemPanic:** attention and expert kernels (Apache-2.0), shipped compiled
 - **ELEZIOR:** the publicly described two-stage recipe; our code is our own
 - **Wan-AI** and **earlab:** Wan2.2 VAE and EAR VAE
 - **Alissonerdx:** MAGI-2 quantization and LoRA research

@@ -1,4 +1,4 @@
-"""ComfyUI custom nodes for single-GPU RTX 5090 (SM120) MAGI-2 (482B NVFP4) streaming."""
+"""ComfyUI custom nodes for MAGI-2 on one RTX 50 card, with Tied Experts."""
 from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 
 WEB_DIRECTORY = "./js"
