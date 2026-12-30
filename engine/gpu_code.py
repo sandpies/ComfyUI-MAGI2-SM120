@@ -1,4 +1,5 @@
 """Runs our own GPU kernels from the compiled files in engine/compiled, so nobody needs triton installed.
+They are stored as portable code (PTX for sm_80): the driver finishes them for the card in the PC, any card from the RTX 30 series on.
 The source stays next to its caller, under @gpu_code.jit. After an edit there: python dev/build_kernels.py (needs triton).
 MAGI2_TRITON=1 compiles from source instead."""
 from __future__ import annotations
@@ -41,6 +42,21 @@ def _cuda():
 def _check(code: int, what: str) -> None:
     if code:
         raise RuntimeError(f"CUDA error {code} while {what}")
+
+
+def need_card(device=None) -> None:
+    """The oldest cards these kernels work on: RTX 30 series."""
+    if torch.cuda.get_device_capability(device) < (8, 0):
+        raise RuntimeError(f"{torch.cuda.get_device_name(device)} is too old for MAGI-2: it needs an RTX 30 series card or newer.")
+
+
+def _load(module, code: bytes, file: str) -> None:
+    rc = _cuda().cuModuleLoadData(ctypes.byref(module), code)
+    if rc and file.endswith(".ptx"):
+        need_card()
+        if rc in (218, 222):  # INVALID_PTX, UNSUPPORTED_PTX_VERSION
+            raise RuntimeError(f"The graphics driver cannot finish {file} (CUDA error {rc}). Please update the NVIDIA driver.")
+    _check(rc, f"loading {file}")
 
 
 def _more_shared(function, size: int) -> None:
@@ -109,13 +125,20 @@ class _Version:
     def __init__(self, entry: dict):
         self.needs, self.warps, self.shared, self.sizes = entry["needs"], entry["warps"], entry["shared"], entry["sizes"]
         with open(os.path.join(FOLDER, entry["file"]), "rb") as f:
-            self.code = f.read()
+            self.code = f.read() + b"\0"  # the driver takes PTX as text with a zero at the end
+        self.file, self.name = entry["file"], entry["name"]
         self.module, self.function = ctypes.c_void_p(), ctypes.c_void_p()
-        _check(_cuda().cuModuleLoadData(ctypes.byref(self.module), self.code), f"loading {entry['file']}")
-        _check(_cuda().cuModuleGetFunction(ctypes.byref(self.function), self.module, entry["name"].encode()), f"finding {entry['name']}")
-        _more_shared(self.function, self.shared)
+
+    def _load(self) -> None:
+        _load(self.module, self.code, self.file)
+        function = ctypes.c_void_p()
+        _check(_cuda().cuModuleGetFunction(ctypes.byref(function), self.module, self.name.encode()), f"finding {self.name}")
+        _more_shared(function, self.shared)
+        self.function = function
 
     def launch(self, grid, args) -> None:
+        if not self.function:  # only now: finishing one takes the driver a moment, and a run needs only some of them
+            self._load()
         # triton adds two scratch pointers at the end; ours use none
         values = [a.data_ptr() if isinstance(a, torch.Tensor) else int(a) for a in args if a is not None] + [0, 0]
         cells = []
