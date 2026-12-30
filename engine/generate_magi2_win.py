@@ -59,6 +59,8 @@ logging.getLogger("flashinfer").setLevel(logging.ERROR)
 logging.getLogger("cutlass").setLevel(logging.ERROR)
 import inspect
 
+import win_vram
+
 _SAGE_HAS_RET_KMEAN = "return_k_mean" in inspect.signature(quantize_sage_kv_sm120).parameters
 _SAGE_HAS_RET_LSE = "return_lse" in inspect.signature(bsa.bsa_attn_sm120_blk64_sage_fwd).parameters
 _SAGE_KV_SIZES = "block_sizes" in inspect.signature(quantize_sage_kv_sm120).parameters
@@ -637,6 +639,7 @@ class StreamingMagi2Win:
         self.vram_cache_gib = float(vram_cache_gib)
         self.bounce_mib = int(bounce_mib)
         self.vram_cache: dict[str, torch.Tensor] = {}
+        self.check_stop = None  # called before every layer
         self.fp8_scales: dict[str, torch.Tensor] = {}
         self.lora_bank: RuntimeLoraBank | None = None
         self._vram_cache_built = False
@@ -708,7 +711,10 @@ class StreamingMagi2Win:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
             self._big = [torch.empty(S * w, dtype=torch.bfloat16, device=self.device) for w in (HIDDEN * NUM_STREAM, *BLOCK_WIDTHS)]
-            self._spare = torch.cuda.mem_get_info()[0] - S * 16 * 1024 - int(1.5 * 1024**3)  # the rest is for short-lived tensors
+            free, win = torch.cuda.mem_get_info()[0], win_vram.read()
+            if win:  # what Windows lets us use, not what is empty: beyond it the film is moved to normal RAM
+                free = min(free, win["budget"] - win["on_card"])
+            self._spare = free - S * 20 * 1024 - int(1.5 * 1024**3)  # the rest is for short-lived tensors
         return self._big
 
     def _populate_vram_cache(self):
@@ -858,6 +864,20 @@ class StreamingMagi2Win:
         if rebalance(speeds):
             print(f"[ssd] first drive is faster: it now reads layers {', '.join(map(str, SWING_LAYERS))} too", flush=True)
 
+    def _stay_in_budget(self) -> None:
+        """Hand back card memory that is reserved but not in use before Windows starts to move the film to normal RAM."""
+        win = win_vram.read()
+        if win and win["on_card"] > win["budget"] - 1024**3:
+            torch.cuda.empty_cache()
+
+    def _memory_report(self) -> str:
+        win = win_vram.read()
+        if not win:
+            return ""
+        card, limit = (win[k] / 1024**3 for k in ("on_card", "budget"))
+        note = " | the card is full: Windows may move the film to normal RAM, which is much slower" if card > limit - 0.25 else ""
+        return f" | card {card:.1f} of {limit:.1f} GiB{note}"
+
     def _read_ahead(self, futs) -> None:
         for d_i in range(len(self.ex_d)):
             first_li = _next_layer_on_drive(2, d_i)
@@ -923,6 +943,9 @@ class StreamingMagi2Win:
         comp_stream = torch.cuda.current_stream(dev)
 
         for li in range(NUM_LAYERS):
+            if self.check_stop is not None:
+                self.check_stop()  # raises when the user pressed Cancel
+            self._stay_in_budget()
             if li == 2 and not compare:
                 self._read_ahead(futs)
             elif li == 2:
@@ -1170,7 +1193,7 @@ class StreamingMagi2Win:
             f"[step {self.step_idx+1:2d}] {dt:.2f}s (host_wait={t_io_wait:.2f}s Attn={t_attn:.2f}s MoE_span={t_moe:.2f}s NE_dma={t_ne:.2f}s NE={self._ne_bytes/1024**3:.2f}GiB) "
             f"| S={valid} d_v={d_vid:.4f} d_a={d_aud:.4f} "
             f"| peakVRAM={torch.cuda.max_memory_allocated()/1024**3:.2f}/{torch.cuda.max_memory_reserved()/1024**3:.2f} GiB "
-            f"| keep={keep_frac*100:.0f}%",
+            f"| keep={keep_frac*100:.0f}%{self._memory_report()}",
             flush=True,
         )
         self.step_idx += 1

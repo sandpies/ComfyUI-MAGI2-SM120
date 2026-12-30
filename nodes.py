@@ -19,6 +19,7 @@ import pack_paths
 
 pack_paths.add_to_path()
 
+import comfy.model_management
 import comfy.utils
 import folder_paths
 from aiohttp import web
@@ -151,6 +152,7 @@ def _engine_for(s: dict):
             bounce_mib=s["bounce_mib"],
             use_fp8_dense=want_fp8,
         )
+        _ENGINE_CACHE["engine"].check_stop = comfy.model_management.throw_exception_if_processing_interrupted
         _ENGINE_CACHE["cfg"] = cfg
         return _ENGINE_CACHE["engine"]
     eng = _ENGINE_CACHE["engine"]
