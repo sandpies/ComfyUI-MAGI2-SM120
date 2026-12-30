@@ -186,3 +186,70 @@ class MmqFiles:
         # The header has no checksum of the weights, so size and time of the file stand in for it.
         prints = [[*k, os.path.getsize(p), os.stat(p).st_mtime_ns, self.head[k]["header_print"]] for k, p in sorted(self.paths.items())]
         return {"checkpoint": _digest(prints), "profile": self.profile, "codec": self.schema}
+
+
+class PackedFiles:
+    """Our own packed experts: one safetensors file per layer (experts_L02.safetensors), read a head at a time.
+    Values lie in even steps, frequent ones in short codes, 1024 values to a block, one 8-bit scale per 64."""
+
+    codec, units = "packed", HEADS
+    FORMAT = "even steps, 1024 values a block, one 8-bit log scale per 64, canonical codes up to 12 bits"
+    ROWS = {"gate_up": (2 * INNER, WIDTH), "down": (WIDTH, INNER)}
+    KINDS = {"words": "U32", "lengths": "U16", "scale": "U8", "scale_range": "F32", "code": "U8"}
+
+    def __init__(self, folder: str, layers=LAYERS):
+        self.layers, self.paths, self.head, steps = tuple(layers), {}, {}, set()
+        for layer in self.layers:
+            path = os.path.join(folder, f"experts_L{layer:02d}.safetensors")
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"{os.path.basename(path)} is missing in {folder}")
+            with open(path, "rb") as f:
+                n = struct.unpack("<Q", f.read(8))[0]
+                raw = f.read(n)
+            h = json.loads(raw)
+            about = h.pop("__metadata__", {})
+            if about.get("format") != self.FORMAT or about.get("layer") != str(layer):
+                raise ValueError(f"{os.path.basename(path)} is not a packed expert file of layer {layer}")
+            if os.path.getsize(path) != 8 + n + max(v["data_offsets"][1] for v in h.values()):
+                raise ValueError(f"{os.path.basename(path)} is not complete")
+            steps.add(about["step"])
+            self.paths[layer] = (path, hashlib.sha256(raw).hexdigest()[:16])
+            for head in range(HEADS):
+                self.head[layer, head] = self._places(h, head, 8 + n, path)
+        if len(steps) > 1:
+            raise ValueError(f"Layers of different sizes in {folder}: steps {sorted(steps)}")
+        self.profile = f"packed_{steps.pop()}"
+        self.unit_bytes = max(size for _, _, size in self.head.values())
+
+    def _places(self, h: dict, head: int, start: int, path: str):
+        """The reads of one head (neighbours in one go) and where each field lies in the block."""
+        want = []
+        for name, (rows, width) in self.ROWS.items():
+            shapes = {"lengths": [EXPERTS * rows * width // 1024], "scale": [EXPERTS, rows, width // 64], "scale_range": [2], "code": [31]}
+            for part, kind in self.KINDS.items():
+                v = h[f"H{head:02d}.{name}.{part}"]
+                if v["dtype"] != kind or v["shape"] != shapes.get(part, v["shape"]):
+                    raise ValueError(f"{os.path.basename(path)}: H{head:02d}.{name}.{part} is {v['dtype']} {v['shape']}")
+                want.append((*v["data_offsets"], f"{name}.{part}", v["dtype"], v["shape"]))
+        reads, fields, at, last = [], {}, 0, None
+        for a, b, name, kind, shape in sorted(want):
+            if last != a:
+                at = -(-at // 64) * 64
+                reads.append([start + a, 0, at])
+            fields[name] = (at, b - a, kind, shape)
+            reads[-1][1] += b - a
+            at, last = at + b - a, b
+        return [Read(path, o, n, p) for o, n, p in reads], fields, at
+
+    def reads(self, layer: int, unit: int) -> list[Read]:
+        return self.head[layer, unit][0]
+
+    def heads(self, layer: int, unit: int, block) -> list[tuple[int, tuple]]:
+        return [(unit, (self.head[layer, unit][1], block))]
+
+    def layer_bytes(self, layer: int) -> int:
+        return sum(self.head[layer, h][2] for h in range(HEADS))
+
+    def identity(self) -> dict:
+        prints = [[k, os.path.getsize(p), os.stat(p).st_mtime_ns, d] for k, (p, d) in sorted(self.paths.items())]
+        return {"checkpoint": _digest(prints), "profile": self.profile, "codec": self.codec}

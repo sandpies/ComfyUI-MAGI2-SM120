@@ -43,7 +43,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 import flash_kernels
-from expert_files import MmqFiles, Nvfp4Files
+from expert_files import MmqFiles, Nvfp4Files, PackedFiles
 from expert_stream import ExpertStream, units_ahead
 from experts import Experts, identity
 import win_vram
@@ -547,7 +547,9 @@ def _expert_fields(layer: int):
 
 
 def expert_files(folder: str = ""):
-    """The NVFP4 experts next to the rest of the model, or the MAGI-MQ files in this folder (several: split by ;)."""
+    """The NVFP4 experts next to the rest of the model, or the packed or MAGI-MQ files in this folder (MAGI-MQ also in several: split by ;)."""
+    if os.path.isfile(os.path.join(folder.strip(), "experts_L02.safetensors")):
+        return PackedFiles(folder.strip())
     if folder.strip():
         return MmqFiles([f.strip() for f in folder.split(";") if f.strip()])
     return Nvfp4Files(_expert_fields)
@@ -572,8 +574,8 @@ def open_experts(folder: str, device, ram_gib: float = 0.0, vram_gib: float = 0.
     if files.codec == "nvfp4":
         drives, drive_of = DRIVE_ROOTS, lambda layer, unit: _drive_of(layer)  # looked up anew: layers may change drives
     else:
-        drives = sorted({os.path.splitdrive(p)[0] for p in files.paths.values()})
-        drive_of = lambda layer, unit: drives.index(os.path.splitdrive(files.paths[layer, unit])[0])  # noqa: E731
+        drives = sorted({os.path.splitdrive(files.reads(layer, 0)[0].path)[0] for layer in files.layers})
+        drive_of = lambda layer, unit: drives.index(os.path.splitdrive(files.reads(layer, unit)[0].path)[0])  # noqa: E731
     ahead = units_ahead(files, len(drives))
     stream = ExpertStream(files, drive_of, len(drives), PinnedWinSlot, device, ahead, ram_gib, vram_gib)
     size = sum(files.layer_bytes(layer) for layer in files.layers) / 1024**3

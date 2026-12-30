@@ -112,10 +112,15 @@ class Unpacker:
 
 
 def experts(header: dict, block, room: Unpacker, act, x, ids, share) -> torch.Tensor:
-    """x [n, 512] bf16, ids and share [n, 8] -> the weighted sum of each token's experts, [n, 512] float32."""
-    n, k = ids.shape
     f = fields(header, block)
-    x = torch.matmul(x.view(n, -1, 256), room.h).view(n, WIDTH)
+    return multiply(lambda first: room.block(header, f, first), room.h, act, x, ids, share)
+
+
+def multiply(block_of, h, act, x, ids, share) -> torch.Tensor:
+    """x [n, 512] bf16, ids and share [n, 8] -> the weighted sum of each token's experts, [n, 512] float32.
+    block_of(first) gives BLOCK experts: gate|up still rotated by h, down rotated back."""
+    n, k = ids.shape
+    x = torch.matmul(x.view(n, -1, 256), h).view(n, WIDTH)
     flat, order = ids.flatten().sort(stable=True)
     token, weight = order // k, share.flatten()[order].float()
     ends = torch.searchsorted(flat, torch.arange(EXPERTS, device=x.device, dtype=flat.dtype), right=True)
@@ -126,7 +131,7 @@ def experts(header: dict, block, room: Unpacker, act, x, ids, share) -> torch.Te
         a, b = known[first], known[first + BLOCK]
         if a == b:
             continue
-        gate_up, down = room.block(header, f, first)
+        gate_up, down = block_of(first)
         for st in range(a, b, size):
             ed = min(b, st + size)
             to = (ends[first : first + BLOCK].clamp(st, ed) - st).to(torch.int32)  # where each expert ends in this piece

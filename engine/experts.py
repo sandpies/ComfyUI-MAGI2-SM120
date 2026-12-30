@@ -8,8 +8,9 @@ import torch
 
 import flash_kernels
 import mmq_gpu
+import packed_gpu
 import triton_router
-from expert_files import EXPERTS, MmqFiles, Nvfp4Files
+from expert_files import EXPERTS, MmqFiles, Nvfp4Files, PackedFiles
 from expert_stream import ExpertStream
 
 ROUTE_SCALE = 5.16
@@ -22,7 +23,7 @@ def _pieces(rows: torch.Tensor, size: int):
 
 
 class Nvfp4:
-    """NVFP4 weights with 8-bit inputs. Sound gets its own input scale: it is much louder or softer than the picture."""
+    """NVFP4 weights with 4-bit inputs (W4A4). Sound gets its own input scale: it is much louder or softer than the picture."""
 
     name = "nvfp4-fp8"
 
@@ -62,7 +63,23 @@ class Mmq:
         out[rows, h] = mmq_gpu.experts(*weights, self.room, self.act, x, ids, share).to(out.dtype)
 
 
-KINDS = {"nvfp4": Nvfp4, "mmqgpu": Mmq}
+class Packed:
+    """Our own packed weights with 8-bit inputs, scaled row by row, so picture and sound go through together."""
+
+    name = "packed-fp8"
+
+    def __init__(self, device, act):
+        self.room = packed_gpu.Experts8(device)
+
+    def head(self, weights, heads, h, rw, rb, video, sound, out, chunk) -> None:
+        w = self.room.weights(*weights)
+        for rows in _pieces(torch.cat([video, sound]), min(chunk, 32768)):
+            x = heads[rows, h]
+            ids, share = triton_router.triton_route_topk8(x, rw, rb, ROUTE_SCALE)
+            out[rows, h] = packed_gpu.experts(w, x, ids, share).to(out.dtype)
+
+
+KINDS = {"nvfp4": Nvfp4, "mmqgpu": Mmq, "packed": Packed}
 
 
 class Experts:
