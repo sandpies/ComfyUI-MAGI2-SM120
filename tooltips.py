@@ -57,6 +57,7 @@ FIELDS = {
     "drafts": "How many small versions to make, each with its own seed. They are drawn one after the other and kept, so a draft you already have costs nothing.",
     "first_seed": "Seed of the first draft. The next ones count up from it. New seeds on the board moves on for you.",
     "picked": "The draft that goes on to full size. Press Finish this one on the board; until then nothing else runs.",
+    "decoder": "Turns the finished film into pictures. TurboVAED is quick, Wan 2.2 is the full decoder: slower, with more fine detail. Change only this and press Run: the steps are kept, only the decoding is done again.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
 }
 

@@ -32,6 +32,7 @@ import generate_magi2_win as gwin
 import model_check
 import prompt_cache_key as pck
 import two_stage_core as ts_core
+import wan_decode
 from inference.common.magi2_config import DataProxyConfig
 from inference.model.ear_vae import AudioVAE
 from inference.model.turbo_vaed import get_turbo_vaed
@@ -238,8 +239,8 @@ class Magi2SM120Loader:
             "required": {
                 "c_root": ("STRING", {"default": ""}),
                 "d_root": ("STRING", {"default": ""}),
-                "keep_frac": ("FLOAT", {"default": 0.15, "min": 0.05, "max": 1.0, "step": 0.01, "advanced": True}),
-                "dense_first_n": ("INT", {"default": 2, "min": 0, "max": 16, "advanced": True}),
+                "keep_frac": ("FLOAT", {"default": 0.15, "min": 0.05, "max": 1.0, "step": 0.01}),
+                "dense_first_n": ("INT", {"default": 2, "min": 0, "max": 16}),
                 "chunk": ("INT", {"default": 16384, "min": 2048, "max": 65536, "step": 2048, "advanced": True}),
                 "moe_chunk": ("INT", {"default": 32768, "min": 4096, "max": 65536, "step": 4096, "advanced": True}),
             },
@@ -248,7 +249,7 @@ class Magi2SM120Loader:
                 "non_exp_fp8": (["auto", "on", "off"], {"default": "auto"}),
                 "lora_path": ("STRING", {"default": "", "advanced": True}),
                 "lora_strength": ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05, "advanced": True}),
-                "first_step_keep": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05, "advanced": True}),
+                "first_step_keep": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "vram_cache_gib": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 12.0, "step": 0.5, "advanced": True}),
                 "bounce_mib": ("INT", {"default": 1280, "min": 0, "max": 2048, "step": 128, "advanced": True}),
                 "ssds": (list(model_check.SSDS), {"default": "auto"}),
@@ -566,15 +567,16 @@ class Magi2SM120Sampler:
                 "resolution": (["720p", "540p"], {"default": "720p"}),
                 "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
                 "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
-                "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5, "advanced": True}),
+                "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
                 "steps": ("INT", {"default": 16, "min": 2, "max": 32}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
-                "fbc_v_thresh": ("FLOAT", {"default": 0.065, "min": 0.0, "max": 0.5, "step": 0.005, "advanced": True}),
-                "fbc_a_thresh": ("FLOAT", {"default": 0.115, "min": 0.0, "max": 0.5, "step": 0.005, "advanced": True}),
-                "fbc_max_consec": ("INT", {"default": 1, "min": 0, "max": 4, "advanced": True}),
+                "fbc_v_thresh": ("FLOAT", {"default": 0.065, "min": 0.0, "max": 0.5, "step": 0.005}),
+                "fbc_a_thresh": ("FLOAT", {"default": 0.115, "min": 0.0, "max": 0.5, "step": 0.005}),
+                "fbc_max_consec": ("INT", {"default": 1, "min": 0, "max": 4}),
             },
             "optional": {
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
+                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
             },
         }
 
@@ -592,6 +594,7 @@ class Magi2SM120Sampler:
         fbc_a_thresh: float,
         fbc_max_consec: int,
         out_mp4: str = "",
+        decoder: str = wan_decode.TURBO,
     ):
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
         bar = comfy.utils.ProgressBar(steps)
@@ -611,7 +614,7 @@ class Magi2SM120Sampler:
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
             skips = _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
-        return film.result(video, audio, out_mp4)
+        return film.result(video, audio, out_mp4, decoder)
 
 
 # ---------------------------------------------------------------------------
@@ -622,9 +625,9 @@ _SHAPE_INPUTS = {
     "resolution": (["720p", "540p"], {"default": "720p"}),
     "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
     "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
-    "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5, "advanced": True}),
-    "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24, "advanced": True}),
-    "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05, "advanced": True}),
+    "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
+    "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24}),
+    "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05}),
 }
 _FINISH_INPUTS = {
     "full_steps": ("INT", {"default": 4, "min": 1, "max": 12}),
@@ -710,9 +713,18 @@ class _Film:
         print(f"[magi2-draft] seed {seed}: drawn in {time.perf_counter() - t0:.1f}s", flush=True)
         return {"name": name, "seed": seed, "video": video.cpu(), "audio": audio.cpu()}
 
-    def frames(self, video) -> torch.Tensor:
+    def frames(self, video, decoder: str = wan_decode.TURBO) -> torch.Tensor:
         """A latent film as [F, H, W, 3] pictures in 0..1, on the CPU."""
         _free_gpu()
+        t0 = time.perf_counter()
+        if decoder == wan_decode.WAN:
+            vae = wan_decode.load(os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev)
+            stop = comfy.model_management.throw_exception_if_processing_interrupted
+            chunks = [p.mul_(0.5).add_(0.5).permute(1, 2, 3, 0).cpu() for p in wan_decode.pieces(vae, video.to(self.dev, torch.float32), stop)]
+            del vae
+            torch.cuda.empty_cache()
+            print(f"[magi2-node] decoded with Wan 2.2 (full) in {time.perf_counter() - t0:.1f}s", flush=True)
+            return torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(self.fps), dim=0)
         turbo = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
         with torch.no_grad():
             vo = turbo.decode(video[None].to(self.dev, torch.bfloat16))[0]
@@ -722,6 +734,7 @@ class _Film:
             ]
         del turbo, vo
         torch.cuda.empty_cache()
+        print(f"[magi2-node] decoded with TurboVAED (fast) in {time.perf_counter() - t0:.1f}s", flush=True)
         return torch.cat(chunks + [chunks[-1][-1:]] * tail_frames(self.fps), dim=0)
 
     def sound(self, audio) -> tuple[torch.Tensor, int]:
@@ -770,7 +783,7 @@ class _Film:
         self.store.save(name, video=big)
         return big
 
-    def finish(self, draft: dict, bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4=""):
+    def finish(self, draft: dict, bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):
         gwin_paths(self.handle.settings)
         vae_file = wan_vae_path.strip() or os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth")
         hold_vals = [float(v) for v in hold.split(",") if v.strip()]
@@ -793,12 +806,12 @@ class _Film:
             self.store.save(name, video=video)  # before decoding: running out of memory there costs nothing
             print(f"[magi2-2stage] enlarge {t1 - t0:.1f}s | full {time.perf_counter() - t1:.1f}s", flush=True)
 
-        return self.result(video, draft["audio"], out_mp4)
+        return self.result(video, draft["audio"], out_mp4, decoder)
 
-    def result(self, video, audio, out_mp4: str = "") -> tuple:
+    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO) -> tuple:
         """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4."""
         gwin_paths(self.handle.settings)
-        images = self.frames(video)
+        images = self.frames(video, decoder)
         wav, sr = self.sound(audio)
         mp4_out = out_mp4.strip()
         if mp4_out:
@@ -827,14 +840,15 @@ class Magi2SM120TwoStageSampler:
             "optional": {
                 "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
+                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
             },
         }
 
     def sample(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, full_steps, start_t,
-               full_shift, hold, hold_sigma, seed, wan_vae_path="", out_mp4=""):  # fmt: skip
+               full_shift, hold, hold_sigma, seed, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):  # fmt: skip
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
         bar = comfy.utils.ProgressBar(draft_steps + full_steps)
-        return film.finish(film.draft(seed, bar), bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4)
+        return film.finish(film.draft(seed, bar), bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4, decoder)
 
 
 class Magi2SM120DraftBoard:
@@ -905,12 +919,13 @@ class Magi2SM120FinishDraft:
             "optional": {
                 "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
+                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
             },
         }
 
-    def finish(self, draft, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4=""):
+    def finish(self, draft, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):
         bar = comfy.utils.ProgressBar(full_steps)
-        return draft["film"].finish(draft["draft"], bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4)
+        return draft["film"].finish(draft["draft"], bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4, decoder)
 
 
 NODE_CLASS_MAPPINGS = {
