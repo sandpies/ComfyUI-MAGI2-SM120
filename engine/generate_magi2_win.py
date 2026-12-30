@@ -146,9 +146,9 @@ def configure_drives(roots: list[str]) -> None:
     print(f"[stream] Drives configured: {list(zip(clean, counts))}", flush=True)
 
 
-# Layers the first drive takes over when it is much faster. Measured: 5.2 against 3.3 GiB/s, 4.6 s less waiting per step.
+# Layers the first drive takes over when it is much faster. 23 layers against 16 breaks even at 1.44 times the speed.
 SWING_LAYERS = (7, 15, 23)
-SWING_RATIO = 1.35
+SWING_RATIO = 1.5
 
 
 def rebalance(speeds: list[float]) -> bool:
