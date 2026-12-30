@@ -57,7 +57,8 @@ extern "C" __global__ void unpack(const unsigned int* words, const unsigned int*
   }
 }"""
 # The multiply, in whole 8-bit numbers: tiles of up to 128 rows of one expert, sums that stay in registers.
-_MULTIPLY = r"""#define DEV static __device__ __forceinline__
+_MULTIPLY = r"""#define PIECES 4
+#define DEV static __device__ __forceinline__
 #define U_ _Pragma("unroll")
 typedef unsigned int u32; typedef signed char i8; typedef unsigned long long u64;
 extern __shared__ __align__(128) i8 smem[];
@@ -79,6 +80,20 @@ DEV u32 half1(float x) { unsigned short h; asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h
 DEV float full(u32 h) { float x; unsigned short s = (unsigned short)h; asm("cvt.f32.f16 %0, %1;" : "=f"(x) : "h"(s)); return x; }
 DEV float ex2(float x) { float r; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
 DEV float inv(float x) { float r; asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
+// Two half-precision numbers in one register, worked on together.
+#define TWO1(name, op) DEV u32 name(u32 a) { u32 r; asm(op " %0, %1;" : "=r"(r) : "r"(a)); return r; }
+#define TWO2(name, op) DEV u32 name(u32 a, u32 b) { u32 r; asm(op " %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r; }
+TWO1(tanh2, "tanh.approx.f16x2") TWO1(abs2, "abs.f16x2") TWO2(add2, "add.rn.f16x2") TWO2(mul2, "mul.rn.f16x2") TWO2(min2, "min.f16x2") TWO2(max2, "max.f16x2")
+DEV u32 fma2(u32 a, u32 b, u32 c) { u32 r; asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
+DEV u32 sub2(u32 a, u32 b) { return add2(a, b ^ 0x80008000u); }
+DEV u32 swap2(u32 x, int with) { return __shfl_xor_sync(0xffffffff, x, with); }
+DEV u32 two(float lo, float hi) {
+#if __CUDA_ARCH__ >= 900
+  u32 r; asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(r) : "f"(hi), "f"(lo)); return r;
+#else
+  return half1(lo) | half1(hi) << 16;
+#endif
+}
 DEV int whole(float x) { return __float2int_rn(x); }
 DEV float swap(float x, int with) { return __shfl_xor_sync(0xffffffff, x, with); }
 DEV u32 bf(float x) { u32 b; memcpy(&b, &x, 4); u32 r = (b + 0x7fff + ((b >> 16) & 1)) >> 16; return r; }
@@ -90,69 +105,97 @@ DEV bool unit(Unit& u, int& at, int total, int tiles, const int* te, const int* 
   u.rows = 0; return false;
 }
 DEV void inputs(i8* b, const i8* x, int rows, int width) { U_ for (int i = 0; i < 2; i++) { int m = threadIdx.x + i * 256, r = m >> 2, q = m & 3; if (r < rows) cp(b + place(r, q), x + (size_t)r * width + q * 16); } }
-// x [R, 512] and its scale for each row; w [256, 4096, 512], sw [256, 4096]: first the gates, then the ups. out [R, 2048] and 8 scales a row.
-extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __restrict__ sx, const i8* __restrict__ w, const float* __restrict__ sw,
+// A tile's inputs stay in shared memory whole (64 KB) for PIECES times 256 columns. Two steps of weights take turns beside them;
+// the one just used also serves to trade columns. 96 KB: every card since the RTX 30 series has that.
+#define INPUT(k) (smem + (k) * 8192)
+#define WEIGHT(step) (smem + 65536 + ((step) & 1) * 16384)
+// x [n, 512] and its scale for each token, token [R]; w [256, 4096, 512], sw [256, 4096]: first the gates, then the ups. out [R, 2048] and 8 scales a row.
+extern "C" __global__ void gate_up(const i8* __restrict__ x, const float* __restrict__ sx, const int* __restrict__ token, const i8* __restrict__ w, const float* __restrict__ sw,
     const int* __restrict__ te, const int* __restrict__ lo, const int* __restrict__ hi, i8* __restrict__ out, float* __restrict__ so, int tiles) {
-  int T = threadIdx.x, L = T & 31, W = T >> 5, R0 = (W & 3) * 32, H = W >> 2, at = blockIdx.x, step = 0; Unit u, next; const int total = tiles * 8;
-  i8* trade = smem + 73728;
-  auto load = [&](const Unit& v, int n, int s) {
+  int T = threadIdx.x, L = T & 31, W = T >> 5, R0 = (W & 3) * 32, H = W >> 2, at = blockIdx.x, step = 0; Unit u, next; const int total = tiles * (8 / PIECES), last = PIECES * 16;
+  auto rows_in = [&](const Unit& v, i8* b, int k) {
+    U_ for (int i = 0; i < 2; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; if (r < v.rows) cp(b + place(r, q), x + (size_t)token[v.first + r] * 512 + k * 64 + q * 16); }
+  };
+  auto weights_in = [&](const Unit& v, int n, int pos) {  // pos: step of this unit
     if (v.rows > 0) {
-      int k = (s & 7) * 64, c = v.col + (s >> 3) * 128; i8* b = smem + (n % 3) * 24576; const i8* we = w + (size_t)v.e * 4096 * 512 + k;
-      inputs(b, x + (size_t)v.first * 512 + k, v.rows, 512);
-      U_ for (int i = 0; i < 4; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; cp(b + 8192 + place(r, q), we + (size_t)(r < 128 ? c + r : 1920 + c + r) * 512 + q * 16); }
+      int k = pos & 7, c = v.col + (pos >> 3) * 128; i8* b = WEIGHT(n); const i8* we = w + (size_t)v.e * 4096 * 512 + k * 64;
+      U_ for (int i = 0; i < 4; i++) { int m = T + i * 256, r = m >> 2, q = m & 3; cp(b + place(r, q), we + (size_t)(r < 128 ? c + r : 1920 + c + r) * 512 + q * 16); }
     }
-    commit();
   };
   if (!unit(u, at, total, tiles, te, lo, hi)) return;
-  load(u, 0, 0); load(u, 1, 1);
+  u.col *= PIECES;
   while (true) {
-    bool more = unit(next, at, total, tiles, te, lo, hi);
-    const float* se = sw + (size_t)u.e * 4096 + u.col + H * 64; float sr[4]; U_ for (int i = 0; i < 4; i++) { int r = R0 + (L >> 2) + 8 * i; sr[i] = r < u.rows ? sx[u.first + r] : 0.f; }
-    u32 kept[8][2][2]; float v[8][2][4];
+    for (int k = 0; k < 8; k++) rows_in(u, INPUT(k), k);
+    weights_in(u, step, 0); commit(); weights_in(u, step + 1, 1); commit();
+    bool more = unit(next, at, total, tiles, te, lo, hi); next.col *= PIECES;
+    float sr[4]; U_ for (int i = 0; i < 4; i++) { int r = R0 + (L >> 2) + 8 * i; sr[i] = r < u.rows ? sx[token[u.first + r]] : 0.f; }
+    for (int piece = 0; piece < PIECES; piece++, u.col += 256) {
+    const float* se = sw + (size_t)u.e * 4096 + u.col + H * 64;
+    u32 kept[8][2][2], v[8][2][2];  // the last: rows i and i + 8 together
     for (int h = 0; h < 2; h++) {
       int c[2][2][8][4]; U_ for (int i = 0; i < 128; i++) ((int*)c)[i] = 0;
       for (int k = 0; k < 8; k++, step++) {
-        int s = h * 8 + k; landed<1>(); __syncthreads();
-        if (s < 14) load(u, step + 2, s + 2); else load(next, step + 2, s - 14);
-        const i8* b = smem + (step % 3) * 24576;
+        int s = h * 8 + k; int pos = piece * 16 + s;
+        if (pos + 1 < last) landed<1>(); else landed<0>();
+        __syncthreads();
+        const i8 *a_ = INPUT(k), *b_ = WEIGHT(step);
         U_ for (int q = 0; q < 4; q += 2) {
-          u32 a[2][4]; ld4(a[0], b, R0, q); ld4(a[1], b, R0 + 16, q);
-          U_ for (int g = 0; g < 2; g++) U_ for (int p = 0; p < 4; p++) { u32 y[4]; ld4(y, b + 8192 + g * 8192, H * 64 + p * 16, q); U_ for (int r = 0; r < 2; r++) { mma(c[g][r][2 * p], a[r], y[0], y[2]); mma(c[g][r][2 * p + 1], a[r], y[1], y[3]); } }
+          u32 a[2][4]; ld4(a[0], a_, R0, q); ld4(a[1], a_, R0 + 16, q);
+          U_ for (int g = 0; g < 2; g++) U_ for (int p = 0; p < 4; p++) { u32 y[4]; ld4(y, b_ + g * 8192, H * 64 + p * 16, q); U_ for (int r = 0; r < 2; r++) { mma(c[g][r][2 * p], a[r], y[0], y[2]); mma(c[g][r][2 * p + 1], a[r], y[1], y[3]); } }
         }
+        if (pos + 2 < last && s < 15) { __syncthreads(); weights_in(u, step + 2, s + 2); commit(); }  // u.col moves on with the pieces
       }
       U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) {
         int j = h * 128 + n * 8 + (L & 3) * 2 + p; float sg = se[j], su = se[2048 + j];
-        U_ for (int i = 0; i < 4; i++) {
-          float g = fminf(c[0][i >> 1][n][2 * (i & 1) + p] * sg * sr[i], 7.f), z = fmaxf(fminf(c[1][i >> 1][n][2 * (i & 1) + p] * su * sr[i], 7.f), -7.f);
-          v[n][p][i] = g * inv(1.f + ex2(-2.45546696f * g)) * (z + 1.f);  // 1.702 / ln 2
+        U_ for (int i = 0; i < 2; i++) {
+          const int *cg = c[0][i][n], *cu = c[1][i][n]; float a = sr[2 * i], b = sr[2 * i + 1];
+          u32 g = min2(two(cg[p] * (sg * a), cg[2 + p] * (sg * b)), 0x47004700u), z = max2(min2(two(cu[p] * (su * a), cu[2 + p] * (su * b)), 0x47004700u), 0xc700c700u);  // 7, -7
+          // g * sigmoid(1.702 g) * (z + 1), and sigmoid(y) = (1 + tanh(y / 2)) / 2
+          v[n][p][i] = mul2(fma2(g, tanh2(mul2(g, 0x3acf3acfu)), g), fma2(z, 0x38003800u, 0x38003800u));  // 0.851, 0.5
         }
       }
       // Rotation: adding and subtracting pairs of columns, for each bit of the column number. Any order gives the same.
-      U_ for (int n = 0; n < 8; n++) U_ for (int i = 0; i < 4; i++) { float a = v[n][0][i], b = v[n][1][i]; v[n][0][i] = a + b; v[n][1][i] = a - b; }
-      U_ for (int b = 1; b < 8; b *= 2) U_ for (int n = 0; n < 8; n++) if (!(n & b)) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 4; i++) { float y = v[n][p][i], z = v[n | b][p][i]; v[n][p][i] = y + z; v[n | b][p][i] = y - z; }
-      float s1 = (L & 1) ? -1.f : 1.f, s2 = (L & 2) ? -1.f : 1.f;
-      U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 4; i++) { float y = v[n][p][i]; y = swap(y, 1) + s1 * y; v[n][p][i] = swap(y, 2) + s2 * y; }
-      if (h == 0) U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 2; i++) kept[n][p][i] = half1(v[n][p][2 * i]) | half1(v[n][p][2 * i + 1]) << 16;
+      U_ for (int n = 0; n < 8; n++) U_ for (int i = 0; i < 2; i++) { u32 a = v[n][0][i], b = v[n][1][i]; v[n][0][i] = add2(a, b); v[n][1][i] = sub2(a, b); }
+      U_ for (int b = 1; b < 8; b *= 2) U_ for (int n = 0; n < 8; n++) if (!(n & b)) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 2; i++) { u32 y = v[n][p][i], z = v[n | b][p][i]; v[n][p][i] = add2(y, z); v[n | b][p][i] = sub2(y, z); }
+      u32 s1 = (L & 1) ? 0x80008000u : 0, s2 = (L & 2) ? 0x80008000u : 0;
+      U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 2; i++) { u32 y = v[n][p][i]; y = add2(swap2(y, 1), y ^ s1); v[n][p][i] = add2(swap2(y, 2), y ^ s2); }
+      if (h == 0) U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) U_ for (int i = 0; i < 2; i++) kept[n][p][i] = v[n][p][i];
     }
     // The last bit is between two groups of four warps: row by row through shared memory.
-    float s3 = H ? -1.f : 1.f; int me = L & 3; u32* give = (u32*)trade + T; const u32* take = (u32*)trade + (T ^ 128);
-    U_ for (int i = 0; i < 4; i++) {
-      u32 mine[16];
-      U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) { float y = full(kept[n][p][i >> 1] >> (16 * (i & 1))), z = v[n][p][i]; mine[2 * n + p] = half1(y + z) | half1(y - z) << 16; }
-      __syncthreads(); U_ for (int n = 0; n < 16; n++) give[n * 256] = mine[n]; __syncthreads();
-      float o[2][16], top = 1e-3f;
-      U_ for (int n = 0; n < 16; n++) { u32 z = take[n * 256]; U_ for (int h = 0; h < 2; h++) { float a = full(mine[n] >> (16 * h)), b = full(z >> (16 * h)); o[h][n] = b + s3 * a; top = fmaxf(top, fmaxf(fabsf(a + b), fabsf(a - b))); } }
-      top = fmaxf(top, swap(top, 1)); top = fmaxf(top, swap(top, 2)); float f = 127.f * inv(top); int r = R0 + (L >> 2) + 8 * i;
-      size_t row = (size_t)(u.first + r);
-      U_ for (int h = 0; h < 2; h++) {  // a thread has 2 of every 8 columns: four threads trade, so that each writes 16 in a row
-        u32 g[4], m[4]; U_ for (int q = 0; q < 4; q++) m[q] = (whole(o[h][4 * q] * f) & 255) | (whole(o[h][4 * q + 1] * f) & 255) << 8 | (whole(o[h][4 * q + 2] * f) & 255) << 16 | whole(o[h][4 * q + 3] * f) << 24;
-        U_ for (int d = 0; d < 4; d++) { int to = me ^ d; u32 y = to == 0 ? m[0] : to == 1 ? m[1] : to == 2 ? m[2] : m[3]; y = d ? __shfl_xor_sync(0xffffffff, y, d) : y; g[0] = to == 0 ? y : g[0]; g[1] = to == 1 ? y : g[1]; g[2] = to == 2 ? y : g[2]; g[3] = to == 3 ? y : g[3]; }
-        if (r < u.rows) *(uint4*)(out + row * 2048 + u.col + h * 128 + H * 64 + me * 16) = make_uint4((g[0] & 65535) | g[1] << 16, (g[2] & 65535) | g[3] << 16, g[0] >> 16 | (g[1] & 0xffff0000u), g[2] >> 16 | (g[3] & 0xffff0000u));
+    u32 s3 = H ? 0x80008000u : 0; int me = L & 3; i8* trade = WEIGHT(step - 1); u32* give = (u32*)trade + T; const u32* take = (u32*)trade + (T ^ 128);
+    U_ for (int i = 0; i < 2; i++) {
+      u32 o[2][16], top = 0;
+      U_ for (int h = 0; h < 2; h++) {  // two times 16 columns a thread, 16 KB each time
+        __syncthreads();
+        U_ for (int n = 0; n < 8; n++) U_ for (int p = 0; p < 2; p++) { u32 y = kept[n][p][i], z = v[n][p][i]; o[h][2 * n + p] = h ? sub2(y, z) : add2(y, z); give[(2 * n + p) * 256] = o[h][2 * n + p]; }
+        __syncthreads();
+        U_ for (int n = 0; n < 16; n++) { u32 a = o[h][n], b = take[n * 256]; o[h][n] = add2(b, a ^ s3); top = max2(top, abs2(o[h][n])); }
       }
-      if (r < u.rows && me == 0 && !H) so[row * 8 + (u.col >> 8)] = top * (0.0625f / 127.f);
+      // the other four warps have the other 128 columns: the largest of all goes through shared memory with the rest
+      top = max2(top, swap2(top, 1)); top = max2(top, swap2(top, 2));
+      __syncthreads(); give[0] = top; __syncthreads(); top = max2(top, take[0]);
+      u32 f = two(127.f * inv(fmaxf(full(top), 0.02f)), 127.f * inv(fmaxf(full(top >> 16), 0.02f)));
+      u32 g[2][2][4];  // [row][half][16 columns]
+      U_ for (int h = 0; h < 2; h++) {  // a thread has 2 of every 8 columns: four threads trade, so that each writes 16 in a row
+        u32 m[2][4];
+        U_ for (int q = 0; q < 4; q++) {  // 1536 + n: the low 8 bits of the half are n, rounded
+          u32 a = fma2(o[h][4 * q], f, 0x66006600u), b = fma2(o[h][4 * q + 1], f, 0x66006600u), c = fma2(o[h][4 * q + 2], f, 0x66006600u), d = fma2(o[h][4 * q + 3], f, 0x66006600u);
+          u32 ab = (a & 0x00ff00ffu) | (b & 0x00ff00ffu) << 8, cd = (c & 0x00ff00ffu) | (d & 0x00ff00ffu) << 8;
+          m[0][q] = (ab & 0xffff) | cd << 16; m[1][q] = ab >> 16 | (cd & 0xffff0000u);
+        }
+        U_ for (int k = 0; k < 2; k++) U_ for (int d = 0; d < 4; d++) { int to = me ^ d; u32 y = to == 0 ? m[k][0] : to == 1 ? m[k][1] : to == 2 ? m[k][2] : m[k][3]; y = d ? swap2(y, d) : y; U_ for (int z = 0; z < 4; z++) g[k][h][z] = to == z ? y : g[k][h][z]; }
+      }
+      U_ for (int k = 0; k < 2; k++) {
+        int r = R0 + (L >> 2) + 8 * (2 * i + k); if (r >= u.rows) continue;
+        size_t row = (size_t)(u.first + r);
+        U_ for (int h = 0; h < 2; h++) { const u32* z = g[k][h]; *(uint4*)(out + row * 2048 + u.col + h * 128 + H * 64 + me * 16) = make_uint4((z[0] & 65535) | z[1] << 16, (z[2] & 65535) | z[3] << 16, z[0] >> 16 | (z[1] & 0xffff0000u), z[2] >> 16 | (z[3] & 0xffff0000u)); }
+        if (me == 0 && !H) so[row * 8 + (u.col >> 8)] = 0.0625f * inv(full(f >> (16 * k)));
+      }
+    }
+      if (piece + 1 < PIECES) { __syncthreads(); weights_in(u, step + 1, 17); commit(); }
     }
     if (!more) return;
-    u = next;
+    __syncthreads(); u = next;
   }
 }
 // x [R, 2048] with 8 scales a row; w [256, 512, 2048], sw [256, 512]. out [R, 512] in BF16.
@@ -206,7 +249,7 @@ extern "C" __global__ void rotate(const unsigned short* __restrict__ x, i8* __re
   *(uint4*)(out + (size_t)r * 512 + L * 16) = make_uint4(o[0], o[1], o[2], o[3]); if (!L) scale[r] = top * (0.0625f / 127.f);
 }
 """
-SHARED = 73728 + 16384  # bytes: three steps of inputs and weights, and room to trade columns
+SHARED = 98304  # bytes: a tile's inputs and two steps of weights
 
 
 def _run(name: str, grid: int, threads: int, args: list, shared: int = 0) -> None:
@@ -307,7 +350,7 @@ class Experts8:
         e = torch.searchsorted(last, tile, right=True, out_int32=True).clamp_max(EXPERTS - 1)
         lo = (start[e] + (tile - torch.nn.functional.pad(last[:-1], (1, 0))[e]) * TILE).int()
         tiles = (e.int(), lo, torch.minimum(end[e], lo + TILE).int())
-        _run("gate_up", self.blocks, 256, [q[token], q_scale[token], gate_up, gate_up_scale, *tiles, self.hidden, self.hidden_scale, tile.numel()], SHARED)
+        _run("gate_up", self.blocks, 256, [q, q_scale, token.int(), gate_up, gate_up_scale, *tiles, self.hidden, self.hidden_scale, tile.numel()], SHARED)
         _run("down", self.blocks, 256, [self.hidden, self.hidden_scale, down, down_scale, *tiles, self.each, tile.numel()], SHARED)
         out = torch.empty((n, WIDTH), dtype=torch.bfloat16, device=dev)
         _packed_gather_kernel[(n,)](self.each, where, share.contiguous(), out, num_warps=4)
