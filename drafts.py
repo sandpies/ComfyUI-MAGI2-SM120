@@ -16,7 +16,7 @@ from safetensors.torch import load_file, save_file
 FOLDER = "magi2_drafts"
 # The engine files that decide how a picture looks. An edit to one of them means new drafts.
 PICTURE_CODE = (
-    "compiled/index.json", "expert_files.py", "experts.py", "flash_kernels.py", "fp8_dense.py", "generate_magi2_win.py", "int8_dense.py", "mmq_gpu.py", "sage_quant.py", "triton_mhc.py",
+    "any_attention.py", "compiled/index.json", "expert_files.py", "experts.py", "flash_kernels.py", "fp8_dense.py", "generate_magi2_win.py", "int8_dense.py", "mmq_gpu.py", "packed_gpu.py", "sage_quant.py", "triton_mhc.py",
     "triton_rope_gate.py", "triton_router.py", "two_stage_core.py",
 )
 
