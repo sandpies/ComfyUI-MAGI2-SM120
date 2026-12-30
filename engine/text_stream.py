@@ -1,5 +1,5 @@
 """The 27B text encoder, read from the SSD layer by layer while it runs. It is used once per prompt, so nothing is
-gained by holding its 52 GB in RAM: about 5 GB of GPU memory and 2 GB of RAM are enough, and accelerate is not needed."""
+gained by holding its 52 GB in RAM: about 5 GB of GPU memory and 3 GB of RAM are enough, and accelerate is not needed."""
 from __future__ import annotations
 
 import collections
