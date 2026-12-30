@@ -37,7 +37,7 @@ FIELDS = {
     "extra_refs_json": 'More references as a list, for example [{"image_path": "C:/a.png"}, {"video_path": "C:/b.mp4"}].',
     "cache_path": "A saved prompt file (cond_....pt) from the cond_cache folder. Only needed to load one by hand: the prompt node reuses them by itself.",
     # samplers
-    "resolution": "720p is 1280 x 720 in 16:9. 540p is quicker and needs less memory.",
+    "resolution": "720p is 1280 x 720 in 16:9. 540p is quicker and needs less memory. In 16:9 it is 896 x 512.",
     "aspect_ratio": "Shape of the video. 9:16 is upright, for phones.",
     "seconds": "Length of the video. Longer means slower steps and more GPU memory; 5 is the tested length.",
     "fps": "Frames per second. 25 is smooth, 12.5 is about twice as light.",

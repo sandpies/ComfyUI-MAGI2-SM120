@@ -566,7 +566,7 @@ class Magi2SM120Sampler:
                 "cond": ("MAGI2_COND",),
                 "resolution": (["720p", "540p"], {"default": "720p"}),
                 "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
+                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 15.0, "step": 0.5}),
                 "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
                 "steps": ("INT", {"default": 16, "min": 2, "max": 32}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
@@ -624,7 +624,7 @@ class Magi2SM120Sampler:
 _SHAPE_INPUTS = {
     "resolution": (["720p", "540p"], {"default": "720p"}),
     "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 12.0, "step": 0.5}),
+    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 15.0, "step": 0.5}),
     "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
     "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24}),
     "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05}),
@@ -661,6 +661,9 @@ def _look_of(engine: EngineHandle) -> list:
     return [code, kernels, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
 
 
+MAX_FILM = 280_000  # video tokens of a 12 s film at 25 fps in 720p
+
+
 class _Film:
     """One prompt with one set of film settings: draws drafts by seed and finishes them."""
 
@@ -671,6 +674,8 @@ class _Film:
         self.w, self.h = SIZES[resolution][aspect_ratio]
         self.T, self.A = latent_lengths(seconds, fps, 4)
         self.H, self.W = self.h // 16, self.w // 16
+        if self.T * self.H * self.W > MAX_FILM:  # full size: better a sentence now than running out of memory in step 1
+            raise ValueError(f"{seconds:g} s at {fps:g} fps in {resolution} is too big for a 32 GB card. Use 12.5 fps, a smaller resolution or a shorter film.")
         self.dh, self.dw = ts_core.draft_grid(self.H, self.W, draft_scale)
         self.store = _store()
         self.about = [_look_of(engine), drafts.cond_print(cond), self.T, self.A, self.dh, self.dw, float(fps), draft_steps]
