@@ -2603,7 +2603,7 @@
   "source": "a972fb3a3565a8dd",
   "versions": [
    {
-    "file": "2000e5a76212.cubin",
+    "file": "f452698da47f.cubin",
     "name": "_packed_rotate_kernel",
     "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 512, \"num_warps\": 1}]",
     "needs": [
@@ -2622,7 +2622,7 @@
     ]
    },
    {
-    "file": "345886156bdd.cubin",
+    "file": "bb4d65c78056.cubin",
     "name": "_packed_rotate_kernel",
     "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 512, \"num_warps\": 1}]",
     "needs": [
@@ -2639,55 +2639,18 @@
      8,
      8
     ]
-   },
-   {
-    "file": "3dda06eacec5.cubin",
-    "name": "_packed_rotate_kernel",
-    "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 2048, \"num_warps\": 2}]",
-    "needs": [
-     true,
-     true,
-     true
-    ],
-    "warps": 2,
-    "shared": 4096,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
-   },
-   {
-    "file": "1bc4c3d00868.cubin",
-    "name": "_packed_rotate_kernel",
-    "exact": "[[\"bf2\", \"f1\", \"fp4\"], {\"WIDTH\": 2048, \"num_warps\": 2}]",
-    "needs": [
-     false,
-     false,
-     false
-    ],
-    "warps": 2,
-    "shared": 2048,
-    "sizes": [
-     8,
-     8,
-     8,
-     8,
-     8
-    ]
    }
   ]
  },
  "_packed_gate_up_kernel": {
-  "source": "abbc1d5a861a972d",
+  "source": "c25718137e33d0cb",
   "versions": [
    {
-    "file": "75697016a994.cubin",
+    "file": "5015e889da47.cubin",
     "name": "_packed_gate_up_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 128, \"num_warps\": 8}]",
+    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"f1\", \"fp4\"], {\"M\": 64, \"num_stages\": 3, \"num_warps\": 8}]",
     "needs": [
+     true,
      true,
      true,
      true,
@@ -2698,8 +2661,9 @@
      true
     ],
     "warps": 8,
-    "shared": 40960,
+    "shared": 74752,
     "sizes": [
+     8,
      8,
      8,
      8,
@@ -2713,10 +2677,11 @@
     ]
    },
    {
-    "file": "5904fa21449f.cubin",
+    "file": "2d9759072dcc.cubin",
     "name": "_packed_gate_up_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 128, \"num_warps\": 8}]",
+    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"f1\", \"fp4\"], {\"M\": 64, \"num_stages\": 3, \"num_warps\": 8}]",
     "needs": [
+     false,
      false,
      false,
      false,
@@ -2727,8 +2692,9 @@
      false
     ],
     "warps": 8,
-    "shared": 16384,
+    "shared": 32768,
     "sizes": [
+     8,
      8,
      8,
      8,
@@ -2744,12 +2710,12 @@
   ]
  },
  "_packed_down_kernel": {
-  "source": "7bbede7d52506c33",
+  "source": "d8230fee12e00e14",
   "versions": [
    {
-    "file": "3b77f0050031.cubin",
+    "file": "e4707b9877db.cubin",
     "name": "_packed_down_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 128, \"num_warps\": 8}]",
+    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 256, \"num_stages\": 2, \"num_warps\": 8}]",
     "needs": [
      true,
      true,
@@ -2761,7 +2727,7 @@
      true
     ],
     "warps": 8,
-    "shared": 24576,
+    "shared": 21504,
     "sizes": [
      8,
      8,
@@ -2776,9 +2742,9 @@
     ]
    },
    {
-    "file": "07d2b8ba3cbb.cubin",
+    "file": "8480180de9ca.cubin",
     "name": "_packed_down_kernel",
-    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 128, \"num_warps\": 8}]",
+    "exact": "[[\"f1\", \"f1\", \"fp4\", \"fp4\", \"i4\", \"i4\", \"i4\", \"bf2\"], {\"M\": 64, \"N\": 256, \"num_stages\": 2, \"num_warps\": 8}]",
     "needs": [
      false,
      false,
@@ -2790,7 +2756,7 @@
      false
     ],
     "warps": 8,
-    "shared": 16384,
+    "shared": 20480,
     "sizes": [
      8,
      8,
@@ -2810,7 +2776,7 @@
   "source": "566e77456c2e2aa1",
   "versions": [
    {
-    "file": "ca9064659295.cubin",
+    "file": "1dbaf107deff.cubin",
     "name": "_packed_gather_kernel",
     "exact": "[[\"bf2\", \"i4\", \"fp4\", \"bf2\"], {\"num_warps\": 4}]",
     "needs": [
@@ -2831,7 +2797,7 @@
     ]
    },
    {
-    "file": "db9f0431a28b.cubin",
+    "file": "3ea6be22e263.cubin",
     "name": "_packed_gather_kernel",
     "exact": "[[\"bf2\", \"i4\", \"fp4\", \"bf2\"], {\"num_warps\": 4}]",
     "needs": [

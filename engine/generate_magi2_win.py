@@ -668,7 +668,7 @@ class StreamingMagi2Win:
             free, win = torch.cuda.mem_get_info()[0], win_vram.read()
             if win:  # what Windows lets us use, not what is empty: beyond it the film is moved to normal RAM
                 free = min(free, win["budget"] - win["on_card"])
-            self._spare = free - S * 20 * 1024 - int(1.5 * 1024**3) - self.experts.kind.room_for(S)  # the rest is for short-lived tensors
+            self._spare = free - S * 20 * 1024 - int(3 * 1024**3)  # short-lived tensors: 3.5 GiB at 32,000 tokens, most of it in the first two layers (dev/peak.py)
         return self._big
 
     def _populate_vram_cache(self):
@@ -1062,7 +1062,8 @@ class StreamingMagi2Win:
         out = torch.zeros((S, 64), dtype=torch.float32, device=dev)
         if v_rows.numel():
             wv = self._g("post_adapter.final_linear_video.weight", torch.float32)
-            rows = ch if S <= LONG_FILM else WIDE_ROWS  # the piece size changes the last digit: short films keep theirs
+            rows = ch if S <= LONG_FILM and self.experts.files.codec == "nvfp4" else WIDE_ROWS
+            # The piece size changes the last digit: short films with the first format keep theirs. 16384 rows take 4.5 GiB for a moment.
             for st in range(0, v_rows.numel(), rows):
                 vr = v_rows[st : st + rows]
                 out[vr, :48] = F.linear(rms_norm(hidden[inv_perm[vr]], None, [], 1e-6, torch.float32), wv)

@@ -22,13 +22,7 @@ def _pieces(rows: torch.Tensor, size: int):
         yield rows[st : st + size]
 
 
-class _Kind:
-    def room_for(self, tokens: int) -> int:
-        """Card memory a layer needs beyond what every format needs. Kept experts must leave it free."""
-        return 0
-
-
-class Nvfp4(_Kind):
+class Nvfp4:
     """NVFP4 weights with 4-bit inputs (W4A4). Sound gets its own input scale: it is much louder or softer than the picture."""
 
     name = "nvfp4-fp8"
@@ -53,7 +47,7 @@ class Nvfp4(_Kind):
             run(sound, True)
 
 
-class Mmq(_Kind):
+class Mmq:
     """MAGI-MQ weights with bfloat16 inputs, so picture and sound need no input scale and go through together."""
 
     name = "mmq-bf16"
@@ -69,24 +63,22 @@ class Mmq(_Kind):
         out[rows, h] = mmq_gpu.experts(*weights, self.room, self.act, x, ids, share).to(out.dtype)
 
 
-class Packed(_Kind):
+class Packed:
     """Our own packed weights with 8-bit inputs, scaled row by row, so picture and sound go through together."""
 
     name = "packed-fp8"
     PIECE = 16384  # tokens at a time
 
     def __init__(self, device, act):
-        self.room = packed_gpu.Experts8(device)
+        self.room = packed_gpu.Experts8(device, self.PIECE)
 
-    def room_for(self, tokens: int) -> int:
-        return min(tokens, self.PIECE) * 64 * 1024
 
     def head(self, weights, heads, h, rw, rb, video, sound, out, chunk) -> None:
         w = self.room.weights(*weights)
         for rows in _pieces(torch.cat([video, sound]), min(chunk, self.PIECE)):
             x = heads[rows, h]
             ids, share = triton_router.triton_route_topk8(x, rw, rb, ROUTE_SCALE)
-            out[rows, h] = packed_gpu.experts(w, x, ids, share).to(out.dtype)
+            out[rows, h] = self.room.experts(w, x, ids, share).to(out.dtype)
 
 
 KINDS = {"nvfp4": Nvfp4, "mmqgpu": Mmq, "packed": Packed}

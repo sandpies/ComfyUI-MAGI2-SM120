@@ -43,6 +43,11 @@ def _check(code: int, what: str) -> None:
         raise RuntimeError(f"CUDA error {code} while {what}")
 
 
+def _more_shared(function, size: int) -> None:
+    if size > 48 * 1024:  # 8 = CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+        _check(_cuda().cuFuncSetAttribute(function, 8, size), "asking for more shared memory")
+
+
 def source_print(fn) -> str:
     return hashlib.sha256(inspect.getsource(fn).replace("\r\n", "\n").encode()).hexdigest()[:16]
 
@@ -72,8 +77,7 @@ class Program:
         if count.value != 1:
             raise RuntimeError(f"{self.file} holds {count.value} kernels, expected 1")
         function = ctypes.c_void_p(found[0])
-        if self.shared > 48 * 1024:  # 8 = CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
-            _check(cu.cuFuncSetAttribute(function, 8, self.shared), "asking for more shared memory")
+        _more_shared(function, self.shared)
         self.function = function
 
     def launch(self, grid, block: bytes) -> None:
@@ -109,6 +113,7 @@ class _Version:
         self.module, self.function = ctypes.c_void_p(), ctypes.c_void_p()
         _check(_cuda().cuModuleLoadData(ctypes.byref(self.module), self.code), f"loading {entry['file']}")
         _check(_cuda().cuModuleGetFunction(ctypes.byref(self.function), self.module, entry["name"].encode()), f"finding {entry['name']}")
+        _more_shared(self.function, self.shared)
 
     def launch(self, grid, args) -> None:
         # triton adds two scratch pointers at the end; ours use none

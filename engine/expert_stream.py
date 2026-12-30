@@ -17,7 +17,7 @@ GIB = 1024**3
 KEEP_RAM_FREE = 6 * GIB  # below this Windows starts paging
 AUTO = -1.0  # keep as many experts in memory as the film and the PC leave room for
 AUTO_RAM_FREE = 12 * GIB  # pinned memory cannot be paged out, and decoding a film still needs some GiB afterwards
-AUTO_CARD_FREE = 1 * GIB
+AUTO_CARD_FREE = 4 * GIB  # Windows takes about 3 GiB of its promise back once the card fills up
 
 
 def free_ram() -> int:
