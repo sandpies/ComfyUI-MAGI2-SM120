@@ -1,0 +1,108 @@
+.version 7.0
+.target sm_80
+.address_size 64
+.extern .shared .align 16 .b8 global_smem[];
+.global .align 1 .b8 _$_str[11] = {95, 95, 67, 85, 68, 65, 95, 70, 84, 90};
+.visible .entry _row_inv_rms_kernel(
+	.param .u64 .ptr .global .align 1 _row_inv_rms_kernel_param_0,
+	.param .u64 .ptr .global .align 1 _row_inv_rms_kernel_param_1,
+	.param .u32 _row_inv_rms_kernel_param_2,
+	.param .u64 .ptr .global .align 1 _row_inv_rms_kernel_param_3,
+	.param .u64 .ptr .global .align 1 _row_inv_rms_kernel_param_4
+)
+.reqntid 256
+{
+	.reg .pred 	%p<9>;
+	.reg .b16 	%rs<5>;
+	.reg .b32 	%r<55>;
+	.reg .b64 	%rd<9>;
+	mov.u32 	%r4, %ctaid.x;
+	ld.param.b32 	%r5, [_row_inv_rms_kernel_param_2];
+	setp.lt.s32 	%p1, %r4, %r5;
+	@%p1 bra 	$L__BB0_2;
+	bra.uni 	$L__BB0_1;
+$L__BB0_2:
+	ld.param.b64 	%rd3, [_row_inv_rms_kernel_param_1];
+	ld.param.b64 	%rd2, [_row_inv_rms_kernel_param_0];
+	cvt.u64.u32 	%rd1, %r4;
+	mad.lo.s64 	%rd4, %rd1, 49152, %rd2;
+	mov.u32 	%r6, %tid.x;
+	and.b32 	%r1, %r6, 255;
+	and.b32 	%r2, %r6, 31;
+	shr.u32 	%r3, %r6, 5;
+	shl.b32 	%r7, %r6, 2;
+	and.b32 	%r8, %r7, 1020;
+	shr.u32 	%r9, %r6, 3;
+	and.b32 	%r10, %r9, 28;
+	mov.b32 	%r11, global_smem;
+	add.s32 	%r17, %r11, %r10;
+	setp.lt.u32 	%p2, %r1, 8;
+	shl.b32 	%r12, %r1, 2;
+	add.s32 	%r20, %r11, %r12;
+	and.b32 	%r13, %r6, 7;
+	setp.eq.b32 	%p3, %r13, 0;
+	and.pred 	%p6, %p2, %p3;
+	mad.wide.u32 	%rd7, %r8, 2, %rd4;
+	mov.b32 	%r54, 0f00000000;
+	mov.b64 	%rd8, -1024;
+	setp.eq.b32 	%p5, %r2, 0;
+$L__BB0_3:                              // =>This Inner Loop Header: Depth=1
+	mov.b32 	%r16, 0;
+	mov.pred 	%p4, -1;
+	mov.u32 %r14, %r16;
+	mov.u32 %r15, %r16;
+	@%p4 ld.global.v2.b32 { %r14, %r15 }, [ %rd7 + 0 ];
+	mov.b32 	{%rs1, %rs2}, %r14;
+	mov.b32 	{%rs3, %rs4}, %r15;
+	cvt.u32.u16 	%r22, %rs1;
+	shl.b32 	%r23, %r22, 16;
+	cvt.u32.u16 	%r24, %rs2;
+	shl.b32 	%r25, %r24, 16;
+	cvt.u32.u16 	%r26, %rs3;
+	shl.b32 	%r27, %r26, 16;
+	cvt.u32.u16 	%r28, %rs4;
+	shl.b32 	%r29, %r28, 16;
+	mul.f32 	%r30, %r25, %r25;
+	bar.sync 	0;
+	fma.rn.f32 	%r31, %r23, %r23, %r30;
+	fma.rn.f32 	%r32, %r27, %r27, %r31;
+	fma.rn.f32 	%r33, %r29, %r29, %r32;
+	shfl.sync.bfly.b32 	%r34, %r33, 16, 31, -1;
+	add.f32 	%r35, %r33, %r34;
+	shfl.sync.bfly.b32 	%r36, %r35, 8, 31, -1;
+	add.f32 	%r37, %r35, %r36;
+	shfl.sync.bfly.b32 	%r38, %r37, 4, 31, -1;
+	add.f32 	%r39, %r37, %r38;
+	shfl.sync.bfly.b32 	%r40, %r39, 2, 31, -1;
+	add.f32 	%r41, %r39, %r40;
+	shfl.sync.bfly.b32 	%r42, %r41, 1, 31, -1;
+	add.f32 	%r18, %r41, %r42;
+	@%p5 st.shared.b32 [ %r17 + 0 ], %r18;
+	bar.sync 	0;
+	@%p2 ld.shared.b32 %r19, [ %r20 + 0 ];
+	shfl.sync.bfly.b32 	%r43, %r19, 4, 31, -1;
+	add.f32 	%r44, %r19, %r43;
+	shfl.sync.bfly.b32 	%r45, %r44, 2, 31, -1;
+	add.f32 	%r46, %r44, %r45;
+	shfl.sync.bfly.b32 	%r47, %r46, 1, 31, -1;
+	add.f32 	%r21, %r46, %r47;
+	@%p6 st.shared.b32 [ %r20 + 0 ], %r21;
+	bar.sync 	0;
+	ld.shared.b32 	%r48, [global_smem];
+	add.f32 	%r54, %r54, %r48;
+	add.s64 	%rd8, %rd8, 1024;
+	add.s64 	%rd7, %rd7, 2048;
+	setp.lt.u64 	%p7, %rd8, 23552;
+	@%p7 bra 	$L__BB0_3;
+	shl.b64 	%rd6, %rd1, 2;
+	add.s64 	%rd5, %rd3, %rd6;
+	mov.b32 	%r50, 0f46C00000;
+	div.full.f32 	%r51, %r54, %r50;
+	add.f32 	%r52, %r51, 0f358637BD;
+	rsqrt.approx.ftz.f32 	%r49, %r52;
+	or.b32 	%r53, %r2, %r3;
+	setp.eq.b32 	%p8, %r53, 0;
+	@%p8 st.global.b32 [ %rd5 + 0 ], { %r49 };
+$L__BB0_1:                              // %common.ret
+	ret;
+}

@@ -365,7 +365,7 @@ def _quantize_sage_kv_kernel(
 # =============================================================================
 
 
-def _require_sm120_bf16_bhsd(name: str, tensor: torch.Tensor) -> None:
+def _require_bf16_bhsd(name: str, tensor: torch.Tensor) -> None:
     if tensor.ndim != 4:
         raise ValueError(f"{name} must be a rank-4 BHSD tensor")
     if tensor.dtype != torch.bfloat16:
@@ -378,8 +378,7 @@ def _require_sm120_bf16_bhsd(name: str, tensor: torch.Tensor) -> None:
         raise ValueError(f"{name} must have head dimension 128")
     if tensor.shape[0] < 1 or tensor.shape[1] < 1 or tensor.shape[2] < 1:
         raise ValueError(f"{name} requires positive B, H, and sequence length")
-    if torch.cuda.get_device_capability(tensor.device) != (12, 0):
-        raise RuntimeError("SM120 Sage quantization requires compute capability 12.0")
+    gpu_code.need_card(tensor.device)
 
 
 def _require_output(
@@ -433,7 +432,7 @@ def quantize_sage_q_sm120(
         ``(B, H, ceil(Sq/128) * 4)`` -- one scale per 32-token group, padded
         to four groups per 128-query tile.
     """
-    _require_sm120_bf16_bhsd("Q", q)
+    _require_bf16_bhsd("Q", q)
     batch, heads, seqlen_q, head_dim = q.shape
     num_groups = gpu_code.cdiv(seqlen_q, SAGE_Q_BLOCK_SIZE) * (
         SAGE_Q_BLOCK_SIZE // SAGE_Q_GROUP_SIZE
@@ -496,8 +495,8 @@ def quantize_sage_kv_sm120(
         ``(k_int8, v_fp8, k_scale, v_scale)``. If return_k_mean is True,
         append the BF16 [B,H,D] mean actually subtracted by the quantizer.
     """
-    _require_sm120_bf16_bhsd("K", k)
-    _require_sm120_bf16_bhsd("V", v)
+    _require_bf16_bhsd("K", k)
+    _require_bf16_bhsd("V", v)
     if v.shape != k.shape:
         raise ValueError("V must have the same shape as K")
     if v.device != k.device:
