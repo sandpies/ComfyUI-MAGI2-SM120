@@ -5,7 +5,7 @@ Combines every verified Stage 1-3 optimization:
   - Unbuffered async OVERLAPPED dual-drive streaming via `magi2_winio.py`
     (first folder: shard 1 + 20 MoE layers, second folder: 16 MoE layers, or everything in one;
     strict EOF / payload byte validation).
-  - Double-buffered GPU dual-stream async `moe_h2d` overlap (2 x 864 MiB ring).
+  - Experts through experts.py: NVFP4 or MAGI-MQ files, read ahead and copied in two turns (expert_stream.py).
   - `int64`-indexed `triton_mhc.py` (safe at S=119,713+ / 184k+ tokens).
   - FlashInfer's Sage block-sparse attention and NVFP4 expert kernels, shipped compiled (`flash_kernels.py`).
   - Subsampled GPU joint video+audio FBC ([::16] video + all audio, ~0.36 GiB VRAM).
@@ -43,6 +43,9 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 import flash_kernels
+from expert_files import MmqFiles, Nvfp4Files
+from expert_stream import ExpertStream, units_ahead
+from experts import Experts, identity
 import win_vram
 import fp8_dense
 import magi2_winio as wio
@@ -172,8 +175,6 @@ D_HEAD = 512
 I_EXP = 2048
 TOP_K = 8
 ROUTE_SCALE = 5.16
-PART_STRIDE = 864 * 1024**2 + 4 * 4096
-PARTS_PER_DRIVE = 8
 
 
 @gpu_code.jit
@@ -242,8 +243,8 @@ def _next_layer_on_drive(start_li: int, drv: int):
     return None
 
 
-def _get_shard_meta(layer_idx: int):
-    shard = _shard_path(layer_idx)
+def _get_shard_meta(layer_idx: int, shard: str | None = None):
+    shard = shard or _shard_path(layer_idx)
     if shard not in _SHARD_META:
         with open(shard, "rb") as f:
             hlen = struct.unpack("<Q", f.read(8))[0]
@@ -278,32 +279,6 @@ class PinnedWinSlot:
                 print(f"[stream] NOTE: cudaHostRegister({self.buf.size/1024**3:.2f} GiB) rc={rc} -> falling back to unpinned VirtualAlloc", flush=True)
         arr = np.ctypeslib.as_array((ctypes.c_uint8 * self.buf.size).from_address(self.buf.ptr))
         self.raw_t = torch.from_numpy(arr)
-        self.part_times = []  # seconds of pure reading, one per 864 MiB part
-
-    def load_part(self, layer_idx: int, part: int, previous_copy):
-        # Each drive owns eight independent 864 MiB regions. Refill a region
-        # as soon as its H2D completes, while the GPU works on other heads.
-        shard, a_off, _, plan = _get_shard_meta(layer_idx)
-        shapes = ((512, 4096, 256), (512, 131072), (512, 512, 1024), (512, 65536))
-        if previous_copy is not None:
-            previous_copy.synchronize()
-        pos = (part % PARTS_PER_DRIVE) * PART_STRIDE
-        if pos + PART_STRIDE > self.buf.size:
-            raise ValueError("Expert staging slot is too small")
-        tensors = []
-        t0 = time.perf_counter()
-        for (off, length), shape in zip(plan[4 * part:4 * part + 4], shapes):
-            # The header can end inside a sector. Each field has its own
-            # extra page so unbuffered tail reads cannot overwrite a neighbor.
-            skip = off % 4096
-            if length != int(np.prod(shape)) or length % 4096:
-                raise ValueError(f"Unexpected expert field size {length} in {shard}")
-            wio.read_unbuffered_overlapped(shard, a_off + off - skip, length + skip,
-                                           self.buf.ptr + pos, chunk_bytes=8 * 1024 * 1024, qd=8)
-            tensors.append(self.raw_t[pos + skip:pos + skip + length].view(shape))
-            pos += length + 4096
-        self.part_times.append(time.perf_counter() - t0)
-        return tensors
 
     def close(self):
         if getattr(self, "buf", None) is not None and self.buf.ptr:
@@ -566,6 +541,46 @@ class RuntimeLoraBank:
                 off += sz
 
 
+def _expert_fields(layer: int):
+    shard, start, _, plan = _get_shard_meta(layer)
+    return shard, start, plan
+
+
+def expert_files(folder: str = ""):
+    """The NVFP4 experts next to the rest of the model, or the MAGI-MQ files in this folder (several: split by ;)."""
+    if folder.strip():
+        return MmqFiles([f.strip() for f in folder.split(";") if f.strip()])
+    return Nvfp4Files(_expert_fields)
+
+
+def experts_identity(folder: str, roots: list[str]) -> dict:
+    """Without touching the engine that may be running: the shards are looked up in these folders, the first copy counts."""
+
+    def fields(layer: int):
+        name = f"model-{layer:05d}-of-00037.safetensors"
+        path = next((p for p in (os.path.join(os.path.abspath(r), name) for r in roots) if os.path.isfile(p)), None)
+        if path is None:
+            raise FileNotFoundError(f"Missing MoE shard {name}")
+        shard, start, _, plan = _get_shard_meta(layer, path)
+        return shard, start, plan
+
+    return identity(expert_files(folder) if folder.strip() else Nvfp4Files(fields))
+
+
+def open_experts(folder: str, device, ram_gib: float = 0.0, vram_gib: float = 0.0):
+    files = expert_files(folder)
+    if files.codec == "nvfp4":
+        drives, drive_of = DRIVE_ROOTS, lambda layer, unit: _drive_of(layer)  # looked up anew: layers may change drives
+    else:
+        drives = sorted({os.path.splitdrive(p)[0] for p in files.paths.values()})
+        drive_of = lambda layer, unit: drives.index(os.path.splitdrive(files.paths[layer, unit])[0])  # noqa: E731
+    ahead = units_ahead(files, len(drives))
+    stream = ExpertStream(files, drive_of, len(drives), PinnedWinSlot, device, ahead, ram_gib, vram_gib)
+    size = sum(files.layer_bytes(layer) for layer in files.layers) / 1024**3
+    print(f"[experts] {files.profile}, {files.codec}: {size:.0f} GiB in {len(files.layers)} layers, {ahead} units read ahead per drive", flush=True)
+    return Experts(files, stream, _swiglu7_bf16, device), drives
+
+
 class StreamingMagi2Win:
     def __init__(
         self,
@@ -581,6 +596,9 @@ class StreamingMagi2Win:
         vram_cache_gib=4.5,
         bounce_mib=1280,
         use_fp8_dense: str = "auto",
+        expert_folder: str = "",
+        expert_ram_gib: float = 0.0,
+        expert_vram_gib: float = 0.0,
     ):
         self.device = device
         self.keep_frac_late = keep_frac_late
@@ -618,8 +636,7 @@ class StreamingMagi2Win:
         else:
             self.non_exp_slab, self.non_exp = load_non_exp_single_slab(os.path.join(C_BASE, "model-00001-of-00037.safetensors"), pin=False)
         self.is_fp8 = bool(self.fp8_scales)
-        n_drives = len(DRIVE_ROOTS)
-        self.pinned_slots = [PinnedWinSlot(PARTS_PER_DRIVE * PART_STRIDE, pin=True) for _ in range(n_drives)]
+        self.experts, self.expert_drives = open_experts(expert_folder, device, expert_ram_gib, expert_vram_gib)
         self.bounce_slot = None
         if self.bounce_mib > 0:
             bs = PinnedWinSlot(self.bounce_mib * 1024 * 1024, pin=True)
@@ -628,33 +645,13 @@ class StreamingMagi2Win:
                 print(f"[stream] Pinned DMA bounce buffer: {self.bounce_mib} MiB ready", flush=True)
             else:
                 bs.close()
-        self.ex_d = [ThreadPoolExecutor(max_workers=1) for _ in range(n_drives)]
-
-        self.g_slots = [
-            (
-                torch.empty((512, 4096, 256), dtype=torch.uint8, device=device),
-                torch.empty((512, 131072), dtype=torch.uint8, device=device),
-                torch.empty((512, 512, 1024), dtype=torch.uint8, device=device),
-                torch.empty((512, 65536), dtype=torch.uint8, device=device),
-            )
-            for _ in range(2)
-        ]
-        self.h2d_stream = torch.cuda.Stream(device=device)
-        self.h2d_done = [None, None]
-        self.comp_done = [torch.cuda.Event(), torch.cuda.Event()]
-        for ev in self.comp_done:
-            ev.record(torch.cuda.current_stream(device))
         self.ne_stream = torch.cuda.Stream(device=device)
         self.ne_pending = [None, None]
         self.ne_index = 0
-        print(f"[stream] Windows part prefetch active | mHC={triton_mhc.__file__}", flush=True)
-        self.w1_alpha = torch.full((E,), 1.0 / 1024.0, device=device, dtype=torch.float32)
-        self.w2_alpha = torch.full((E,), 1.0 / 1024.0, device=device, dtype=torch.float32)
-        self.fc2_in = torch.ones((E,), device=device, dtype=torch.float32)
-        self.in_gs = torch.ones((), device=device, dtype=torch.float32)
 
     def invalidate_vram_cache(self):
         self.vram_cache.clear()
+        self.experts.stream.forget()
         self._vram_cache_built = False
         self._big = None
 
@@ -705,9 +702,7 @@ class StreamingMagi2Win:
         print(f"[stream] Pinned {len(self.vram_cache)} non_exp tensors ({used/1024**3:.2f} GiB) in VRAM in {time.perf_counter()-t0:.2f}s", flush=True)
 
     def close(self):
-        for ex in self.ex_d:
-            ex.shutdown(wait=True)
-        self.h2d_stream.synchronize()
+        self.experts.close()
         self.ne_stream.synchronize()
         self.invalidate_vram_cache()
         self.fp8_scales.clear()
@@ -715,8 +710,6 @@ class StreamingMagi2Win:
         if self.bounce_slot is not None:
             self.bounce_slot.close()
             self.bounce_slot = None
-        for sl in self.pinned_slots:
-            sl.close()
         self.non_exp_slab.close()
 
     def _dense_lin(self, wkey: str, x: torch.Tensor, sizes: list[int] | None, num_mod: int, chunk: int, out_buf: torch.Tensor | None = None, add_inplace: bool = False) -> torch.Tensor:
@@ -783,8 +776,7 @@ class StreamingMagi2Win:
         return self.forward(*args, **kwargs)
 
     def forward(self, x, text, coords, modality, time_features, valid):
-        for slot in self.pinned_slots:
-            slot.part_times.clear()
+        self.experts.stream.forget_times()
         try:
             out = self._step(x, text, coords, modality, time_features, valid)
         except BaseException:
@@ -795,9 +787,8 @@ class StreamingMagi2Win:
 
     def _settle(self):
         """A step broke off half way: let every read and copy under way end before a buffer is used again."""
-        for ex in self.ex_d:
-            ex.submit(lambda: None).result()  # one worker per drive: this runs after everything already queued
-        for stream in (self.h2d_stream, self.ne_stream, torch.cuda.current_stream(self.device)):
+        self.experts.stream.settle()
+        for stream in (self.ne_stream, torch.cuda.current_stream(self.device)):
             with contextlib.suppress(Exception):  # the first error is the one to show
                 stream.synchronize()
         self.ne_pending, self.ne_index = [None, None], 0
@@ -805,18 +796,19 @@ class StreamingMagi2Win:
 
     def _drive_report(self):
         """What each SSD did in this step. A part that took over 3 times the usual counts as a stall."""
-        times = [list(slot.part_times) for slot in self.pinned_slots]
-        if not all(times):
+        stream = self.experts.stream
+        if not all(stream.part_times):
             return
         speeds, text = [], []
-        for root, t in zip(DRIVE_ROOTS, times):
+        for root, reads in zip(self.expert_drives, stream.part_times):
+            t = [seconds for seconds, _ in reads]
             usual = sorted(t)[len(t) // 2]
-            speeds.append(PART_STRIDE / 1024**3 / usual)
+            speeds.append(sum(n for _, n in reads) / 1024**3 / sum(t))
             stalls = [x for x in t if x > 3 * usual]
             note = f", {len(stalls)} stalls ({sum(stalls):.1f}s)" if stalls else ""
-            text.append(f"{os.path.splitdrive(root)[0] or root} {len(t) // PARTS_PER_DRIVE} layers {speeds[-1]:.2f} GiB/s, slowest part {max(t):.2f}s{note}")
+            text.append(f"{os.path.splitdrive(root)[0] or root} {sum(n for _, n in reads) / 1024**3:.1f} GiB at {speeds[-1]:.2f} GiB/s, slowest part {max(t):.2f}s{note}")
         print("[ssd] " + " | ".join(text), flush=True)
-        if rebalance(speeds):
+        if self.experts.files.codec == "nvfp4" and rebalance(speeds):
             print(f"[ssd] first drive is faster: it now reads layers {', '.join(map(str, SWING_LAYERS))} too", flush=True)
 
     def _stay_in_budget(self) -> None:
@@ -833,12 +825,10 @@ class StreamingMagi2Win:
         note = " | the card is full: Windows may move the film to normal RAM, which is much slower" if card > limit - 0.25 else ""
         return f" | card {card:.1f} of {limit:.1f} GiB{note}"
 
-    def _read_ahead(self, futs) -> None:
-        for d_i in range(len(self.ex_d)):
-            first_li = _next_layer_on_drive(2, d_i)
-            if first_li is not None:
-                for part in range(PARTS_PER_DRIVE):
-                    futs[d_i][part] = self.ex_d[d_i].submit(self.pinned_slots[d_i].load_part, first_li, part, None)
+    def _start_experts(self) -> None:
+        used = sum(t.numel() * t.element_size() for t in self.vram_cache.values())
+        self.experts.stream.fill(self._spare - used)
+        self.experts.start()
 
     @torch.no_grad()
     def _step(self, x, text, coords, modality, time_features, valid):
@@ -892,8 +882,6 @@ class StreamingMagi2Win:
             h_in_vid = hidden[: sizes[0] : 16].clone()
             h_in_aud = hidden[sizes[0] : sizes[0] + sizes[1]].clone()
 
-        futs = [[None] * 8 for _ in range(len(self.ex_d))]
-        t_io_wait = 0.0
         d_vid, d_aud = float("nan"), float("nan")
         comp_stream = torch.cuda.current_stream(dev)
 
@@ -902,7 +890,7 @@ class StreamingMagi2Win:
                 self.check_stop()  # raises when the user pressed Cancel
             self._stay_in_budget()
             if li == 2 and not compare:
-                self._read_ahead(futs)
+                self._start_experts()
             elif li == 2:
                 nv_l, na_l = sizes[0], sizes[1]
                 cur_v, cur_a = _change(hidden[:nv_l:16], h_in_vid), _change(hidden[nv_l : nv_l + na_l], h_in_aud)
@@ -923,7 +911,7 @@ class StreamingMagi2Win:
                         return self.prev_out.to(dev)
                 self.prev_l1_vid, self.prev_l1_aud = cur_v, cur_a
                 self.consec_skips = 0
-                self._read_ahead(futs)
+                self._start_experts()
 
             nm = 3 if li in MM_LAYERS else 1
             lsz = sizes_pad if nm == 3 else None
@@ -1048,9 +1036,6 @@ class StreamingMagi2Win:
 
                 rw = self._g(f"{p}.mlp.moe_mlp.router.weight", torch.float32).view(MOE_HEADS, E, D_HEAD)
                 rb = self._g(f"{p}.mlp.moe_mlp.router.expert_bias", torch.float32).view(MOE_HEADS, E)
-                drv = _drive_of(li)
-                active_slot = self.pinned_slots[drv]
-                nxt_li = _next_layer_on_drive(li + 1, drv)
 
                 heads = mid.view(S, MOE_HEADS, D_HEAD)
                 routed_h = a8.view(S, MOE_HEADS, D_HEAD)
@@ -1058,57 +1043,12 @@ class StreamingMagi2Win:
                 moe_end = torch.cuda.Event(enable_timing=True)
                 moe_begin.record(comp_stream)
 
-                def _enqueue_h2d(p_i, g_i):
-                    nonlocal t_io_wait
-                    ti0 = time.perf_counter()
-                    cpu_p = futs[drv][p_i].result()
-                    t_io_wait += time.perf_counter() - ti0
-                    gs = self.g_slots[g_i]
-                    with torch.cuda.stream(self.h2d_stream):
-                        self.h2d_stream.wait_event(self.comp_done[g_i])
-                        for j in range(4):
-                            gs[j].copy_(cpu_p[j], non_blocking=True)
-                        # Dedicated completion per transfer. A delayed reader must
-                        # never observe a newer recording for a different part.
-                        done = torch.cuda.Event()
-                        done.record(self.h2d_stream)
-                        self.h2d_done[g_i] = done
-                    ahead = p_i + PARTS_PER_DRIVE
-                    next_layer = li if ahead < 8 else nxt_li
-                    if next_layer is not None:
-                        futs[drv][ahead % 8] = self.ex_d[drv].submit(
-                            active_slot.load_part, next_layer, ahead % 8, done)
-
-                _enqueue_h2d(0, 0)
-                for part_idx in range(8):
-                    g_cur = part_idx & 1
-                    comp_stream.wait_event(self.h2d_done[g_cur])
-                    if part_idx + 1 < 8:
-                        _enqueue_h2d(part_idx + 1, g_cur ^ 1)
-                    gs = self.g_slots[g_cur]
-                    for sub in range(2):
-                        h = part_idx * 2 + sub
-                        sl = slice(sub * E, (sub + 1) * E)
-                        # gate/up weights, their scales, down weights, their scales
-                        head_w = (gs[0][sl], flash_kernels.up_first(gs[1][sl]), gs[2][sl], gs[3][sl])
-                        nv = vid_idx.numel()
-                        mch = self.moe_chunk
-                        for st in range(0, nv, mch):
-                            vi = vid_idx[st : st + mch]
-                            xv = heads[vi, h]
-                            ids_v, pr_v = triton_router.triton_route_topk8(xv, rw[h], rb[h], ROUTE_SCALE)
-                            routed_h[vi, h] = flash_kernels.experts(xv, *head_w, ids_v, pr_v, self.in_gs, self.w1_alpha, self.w2_alpha, self.fc2_in)
-                        if aud_idx.numel() > 0:
-                            xa = heads[aud_idx, h]
-                            ids_a, pr_a = triton_router.triton_route_topk8(xa, rw[h], rb[h], ROUTE_SCALE)
-                            ig_a = (xa.float().abs().amax().clamp_min(1e-6) / (448.0 * 6.0)).to(torch.float32)
-                            routed_h[aud_idx, h] = flash_kernels.experts(xa, *head_w, ids_a, pr_a, ig_a, self.w1_alpha, self.w2_alpha, self.fc2_in)
-                    self.comp_done[g_cur].record(comp_stream)
+                self.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, routed_h, self.moe_chunk)
                 moe_end.record(comp_stream)
                 moe_events.append((moe_begin, moe_end))
 
                 # heads aliases mid. Drop both before the merge and next layer.
-                del heads, mid, head_w
+                del heads, mid
                 rh_flat = routed_h.view(S, -1)
                 self._dense_lin(f"{p}.mlp.merge_linear.weight", rh_flat, None, 1, ch, out_buf=mlp_out, add_inplace=True)
                 del routed_h, rh_flat, rw, rb
@@ -1133,7 +1073,7 @@ class StreamingMagi2Win:
                                for pairs in (attn_events, moe_events, self._ne_events))
         dt = time.perf_counter() - t_step0
         print(
-            f"[step {self.step_idx+1:2d}] {dt:.2f}s (host_wait={t_io_wait:.2f}s Attn={t_attn:.2f}s MoE_span={t_moe:.2f}s NE_dma={t_ne:.2f}s NE={self._ne_bytes/1024**3:.2f}GiB) "
+            f"[step {self.step_idx+1:2d}] {dt:.2f}s (host_wait={self.experts.stream.waited:.2f}s Attn={t_attn:.2f}s MoE_span={t_moe:.2f}s NE_dma={t_ne:.2f}s NE={self._ne_bytes/1024**3:.2f}GiB) "
             f"| S={valid} d_v={d_vid:.4f} d_a={d_aud:.4f} "
             f"| peakVRAM={torch.cuda.max_memory_allocated()/1024**3:.2f}/{torch.cuda.max_memory_reserved()/1024**3:.2f} GiB "
             f"| keep={keep_frac*100:.0f}%{self._memory_report()}",

@@ -141,7 +141,8 @@ def _engine_for(s: dict):
     first_keep = s["first_step_keep"] if s["first_step_keep"] > 0.0 else None
     fp8_ready = all(os.path.isfile(os.path.join(gwin.C_BASE, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
     want_fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if fp8_ready else "off")
-    cfg = (s["c_root"], s["d_root"], tuple(drives), s["bounce_mib"], want_fp8)
+    extra = (s["experts"], s["experts_in_ram"], s["experts_in_vram"])
+    cfg = (s["c_root"], s["d_root"], tuple(drives), s["bounce_mib"], want_fp8, *extra)
     if _ENGINE_CACHE["engine"] is None or _ENGINE_CACHE["cfg"] != cfg:
         _release_engine()
         gwin.configure_drives(drives)
@@ -155,6 +156,9 @@ def _engine_for(s: dict):
             vram_cache_gib=s["vram_cache_gib"],
             bounce_mib=s["bounce_mib"],
             use_fp8_dense=want_fp8,
+            expert_folder=extra[0],
+            expert_ram_gib=extra[1],
+            expert_vram_gib=extra[2],
         )
         _ENGINE_CACHE["engine"].check_stop = comfy.model_management.throw_exception_if_processing_interrupted
         _ENGINE_CACHE["cfg"] = cfg
@@ -230,6 +234,26 @@ class Magi2SM120LoraLoader:
         return (EngineHandle(engine.settings, (path, round(float(strength), 4))),)
 
 
+NVFP4 = "NVFP4"
+
+
+def _expert_choices() -> list[str]:
+    """NVFP4 from the base folder, and every folder with MAGI-MQ files in <checkpoint>/mmq."""
+    own = os.path.join(pack_paths.CHECKPOINT or "", "mmq")
+    found = sorted(e.name for e in os.scandir(own) if e.is_dir()) if os.path.isdir(own) else []
+    return [NVFP4, *found]
+
+
+def _expert_folder(c_root: str, choice: str) -> str:
+    """The folder of a MAGI-MQ quant; empty for NVFP4. A folder that is gone is an error, never a silent NVFP4 render."""
+    if choice == NVFP4:
+        return ""
+    folder = os.path.join(c_root, "mmq", choice)
+    if os.path.basename(choice) != choice or not os.path.isdir(folder):
+        raise FileNotFoundError(f"There is no folder {folder}")
+    return folder
+
+
 class Magi2SM120Loader:
     CATEGORY = "MAGI-2 SM120"
     RETURN_TYPES = ("MAGI2_ENGINE",)
@@ -256,12 +280,22 @@ class Magi2SM120Loader:
                 "vram_cache_gib": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 12.0, "step": 0.5, "advanced": True}),
                 "bounce_mib": ("INT", {"default": 1280, "min": 0, "max": 2048, "step": 128, "advanced": True}),
                 "ssds": (list(model_check.SSDS), {"default": "auto"}),
+                "experts": (_expert_choices(), {"default": NVFP4, "tooltip": "Which expert weights to use. MAGI-MQ: put each quant in its own folder under mmq, next to the base folder."}),
+                "experts_in_ram": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 256.0, "step": 1.0, "advanced": True, "tooltip": "GiB of experts that stay in RAM and are not read from the SSD again. 6 GiB always stay free."}),
+                "experts_in_vram": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5, "advanced": True, "tooltip": "GiB of experts that stay on the card. Never more than the film leaves free."}),
             },
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, c_root="", d_root="", drives="", ssds="auto"):
-        return _check_model(c_root, d_root, drives, ssds)["error"] or True
+    def VALIDATE_INPUTS(cls, c_root="", d_root="", drives="", ssds="auto", experts=NVFP4):
+        wrong = _check_model(c_root, d_root, drives, ssds)["error"]
+        if wrong or experts == NVFP4:
+            return wrong or True
+        try:
+            gwin.expert_files(_expert_folder(_folders(c_root, d_root, ssds)[0], experts))
+        except (OSError, ValueError) as e:
+            return f"experts {experts}: {e}"
+        return True
 
     def load(
         self,
@@ -279,12 +313,16 @@ class Magi2SM120Loader:
         vram_cache_gib: float = 3.0,
         bounce_mib: int = 1280,
         ssds: str = "auto",
+        experts: str = NVFP4,
+        experts_in_ram: float = 0.0,
+        experts_in_vram: float = 0.0,
     ):
         c_root, d_root = _folders(c_root, d_root, ssds)
         settings = dict(
             c_root=c_root, d_root=d_root, drives=drives, keep_frac=keep_frac, dense_first_n=dense_first_n, chunk=chunk,
             moe_chunk=moe_chunk, non_exp_fp8=non_exp_fp8, first_step_keep=first_step_keep,
-            vram_cache_gib=vram_cache_gib, bounce_mib=bounce_mib,
+            vram_cache_gib=vram_cache_gib, bounce_mib=bounce_mib, experts=_expert_folder(c_root, experts),
+            experts_in_ram=experts_in_ram, experts_in_vram=experts_in_vram,
         )  # fmt: skip
         lora = (lora_path.strip(), round(float(lora_strength), 4)) if lora_path.strip() else None
         return (EngineHandle(settings, lora),)
@@ -671,8 +709,9 @@ def _look_of(engine: EngineHandle) -> list:
     ready = all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
     fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
     lora = [*drafts.file_print(engine.lora[0]), engine.lora[1]] if engine.lora else None
+    experts = gwin.experts_identity(s["experts"], [] if s["experts"] else model_check.drive_list(s["c_root"], s["d_root"], s["drives"]))
     code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
-    return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora]
+    return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora, experts]
 
 
 MAX_FILM = 280_000  # video tokens of a 12 s film at 25 fps in 720p
