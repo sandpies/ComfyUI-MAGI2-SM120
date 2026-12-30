@@ -176,6 +176,9 @@ MOE_LAYERS = set(range(2, 38))
 HIDDEN = 6144
 NUM_STREAM = 4
 HQ, HKV, HD = 64, 8, 128
+LONG_FILM = 150_000  # tokens; 5 s at 720p and 25 fps is 120,000
+WIDE_ROWS = 2048  # rows at a time where all four streams are needed in FP32 (100 KB a row)
+BLOCK_WIDTHS = (HQ * HD, (HQ + 2 * HKV) * HD, HIDDEN)  # the areas a, b and c of _big_blocks, per token
 MOE_HEADS = 16
 E = 256
 D_HEAD = 512
@@ -346,19 +349,19 @@ def rms_norm_chunked(x: torch.Tensor, weight, sizes: list[int], eps: float, out_
     return out
 
 
-def grouped_linear_chunked(x, w, sizes, num_mod, chunk):
+def grouped_linear_chunked(x, w, sizes, num_mod, chunk, out=None):
     S = x.shape[0]
     if num_mod == 1:
         if S <= chunk:
-            return F.linear(x, w)
-        out = x.new_empty(S, w.shape[0])
+            return F.linear(x, w) if out is None else out.copy_(F.linear(x, w))
+        out = x.new_empty(S, w.shape[0]) if out is None else out
         for st in range(0, S, chunk):
             ed = min(S, st + chunk)
             out[st:ed] = F.linear(x[st:ed], w)
         return out
     out_f, in_f = w.shape[0] // num_mod, w.shape[1]
     wv = w.view(num_mod, out_f, in_f)
-    out = x.new_empty(S, out_f)
+    out = x.new_empty(S, out_f) if out is None else out
     for i, (r, o) in enumerate(zip(x.split(sizes), out.split(sizes))):
         n = r.shape[0]
         if n == 0:
@@ -388,7 +391,18 @@ def to_b12x_mma_6d_swapped_gu(sf_u8, n_dim, k_dim):
     return s6.contiguous()
 
 
-def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8):
+def _change(now, before):
+    return torch.cat([(a.float() - b.float()).to(torch.bfloat16) for a, b in zip(now.split(1024), before.split(1024))])
+
+
+def _distance(now, before) -> float:
+    """How far two states are apart, relative to the earlier one. In pieces: long films have no room for FP32 copies."""
+    pairs = [((a.float() - b.float()).abs().sum(), b.float().abs().sum()) for a, b in zip(now.split(1024), before.split(1024))]
+    apart, size = (torch.stack(part).double().sum() for part in zip(*pairs))
+    return (apart / size.clamp_min(1e-6)).item()
+
+
+def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8, out=None):
     blk = 64
     nb = (valid + blk - 1) // blk
     s_pad = nb * blk
@@ -403,7 +417,7 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
         sizes_kw = {"block_sizes": counts}
     kv_kw = sizes_kw if _SAGE_KV_SIZES else {}
     fwd_kw = sizes_kw if (_SAGE_FWD_SIZES if _SAGE_HAS_RET_LSE else _BF16_FWD_SIZES) else {}
-    out_full = torch.zeros_like(q)
+    out_full = torch.zeros_like(q) if out is None else out.zero_()
     q2k_dense = torch.arange(nb, device="cuda", dtype=torch.int32).view(1, 1, 1, nb).expand(1, 8, nb, nb).contiguous() if k_sel >= nb else None
     blk_idx = torch.arange(nb, device="cuda")
     tail_start = max(0, nb - tail_keep_blocks)
@@ -418,7 +432,8 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
         if q2k_dense is not None:
             q2k = q2k_dense
         else:
-            qm = qg.view(nb, blk, 8, HD).float().mean(dim=1).permute(1, 0, 2)
+            # In pieces: an FP32 copy of the whole length is 0.9 GiB in a 10 s film.
+            qm = torch.cat([part.float().mean(dim=1) for part in qg.view(nb, blk, 8, HD).split(512)]).permute(1, 0, 2)
             km = kg.view(nb, blk, 1, HD).float().mean(dim=1)[:, 0]
             sc = torch.matmul(qm, km.t())
             sc[:, :, tail_start:] = 1e9
@@ -428,6 +443,7 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
             q_bhsd = qg.permute(1, 0, 2).unsqueeze(0).contiguous()
             k_bhsd = kg.permute(1, 0, 2).unsqueeze(0).contiguous()
             v_bhsd = vg.permute(1, 0, 2).unsqueeze(0).contiguous()
+            del qg, kg, vg
             q_i8, q_scale = quantize_sage_q_sm120(q_bhsd)
             if _SAGE_HAS_RET_KMEAN:
                 k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True, **kv_kw)
@@ -440,14 +456,16 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
                 backend="cute_dsl", return_lse=True, **fwd_kw,
             )
             del q_i8, k_i8, v_f8, q_scale, k_scale, v_scale
-            k_corr = torch.einsum("bhsd,bkd->bhs", q_bhsd[:, :, :valid].float(), k_mean.float()) * (HD ** -0.5)
+            k_corr = torch.cat([torch.einsum("bhsd,bkd->bhs", part.float(), k_mean.float()) for part in q_bhsd[:, :, :valid].split(32768, dim=2)], dim=2) * (HD ** -0.5)
             del q_bhsd, k_mean
             lse_true = lse[0, :, :valid].float() + k_corr[0]
             del lse, k_corr
             sg = sinks[g * 8 : (g + 1) * 8].float()
             wt = torch.sigmoid(lse_true - sg[:, None])
-            out_full[:valid, g * 8 : (g + 1) * 8] = (og[0, :, :valid].float() * wt[..., None]).transpose(0, 1).to(q.dtype)
-            del og, lse_true, wt, qg, kg, vg
+            for st in range(0, valid, 32768):  # in FP32 the whole length would need gigabytes in a long film
+                ed = min(valid, st + 32768)
+                out_full[st:ed, g * 8 : (g + 1) * 8] = (og[0, :, st:ed].float() * wt[:, st:ed, None]).transpose(0, 1).to(q.dtype)
+            del og, lse_true, wt
         else:
             # FlashInfer 0.7.7 Windows wheel: BF16 SM120 block-64 sparse supports return_lse=True cleanly
             og, lse = bsa.bsa_attn_sm120_blk64_fwd(qg[None], kg[None], vg[None], q2k, k_sel, return_lse=True, **fwd_kw)
@@ -622,6 +640,7 @@ class StreamingMagi2Win:
         self.fp8_scales: dict[str, torch.Tensor] = {}
         self.lora_bank: RuntimeLoraBank | None = None
         self._vram_cache_built = False
+        self._big = None
         self.step_idx = 0
         self.prev_l1_vid = None
         self.prev_l1_aud = None
@@ -679,12 +698,24 @@ class StreamingMagi2Win:
     def invalidate_vram_cache(self):
         self.vram_cache.clear()
         self._vram_cache_built = False
+        self._big = None
+
+    def _big_blocks(self, S: int):
+        """The step's four large blocks, kept for all layers and steps. Every layer needs the same sizes; asking for them
+        anew each time left the free memory in pieces, and a 10 s film ran out with 10 GiB free."""
+        if self._big is None or self._big[0].shape[0] != S * HIDDEN * NUM_STREAM:
+            self.invalidate_vram_cache()  # another film length: room for the blocks first, then for the cache
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            self._big = [torch.empty(S * w, dtype=torch.bfloat16, device=self.device) for w in (HIDDEN * NUM_STREAM, *BLOCK_WIDTHS)]
+            self._spare = torch.cuda.mem_get_info()[0] - S * 16 * 1024 - int(1.5 * 1024**3)  # the rest is for short-lived tensors
+        return self._big
 
     def _populate_vram_cache(self):
         if self._vram_cache_built:
             return
         self._vram_cache_built = True
-        budget = int(self.vram_cache_gib * 1024**3)
+        budget = min(int(self.vram_cache_gib * 1024**3), self._spare)
         if budget <= 0:
             return
         t0 = time.perf_counter()
@@ -717,7 +748,7 @@ class StreamingMagi2Win:
             ex.shutdown(wait=True)
         self.h2d_stream.synchronize()
         self.ne_stream.synchronize()
-        self.vram_cache.clear()
+        self.invalidate_vram_cache()
         self.fp8_scales.clear()
         self.lora_bank = None
         if self.bounce_slot is not None:
@@ -739,10 +770,7 @@ class StreamingMagi2Win:
                 out_buf.add_(res)
                 out = out_buf
             else:
-                out = grouped_linear_chunked(x, wb, sizes, num_mod, chunk)
-                if out_buf is not None:
-                    out_buf.copy_(out)
-                    out = out_buf
+                out = grouped_linear_chunked(x, wb, sizes, num_mod, chunk, out=out_buf)
         if self.lora_bank is not None:
             self.lora_bank.add_grouped(wkey, x, out, sizes, num_mod, chunk)
         return out
@@ -812,7 +840,7 @@ class StreamingMagi2Win:
             with contextlib.suppress(Exception):  # the first error is the one to show
                 stream.synchronize()
         self.ne_pending, self.ne_index = [None, None], 0
-        self.prev_l1_vid = self.prev_l1_aud = self.prev_out = None
+        self.prev_l1_vid = self.prev_l1_aud = self.prev_out = self._big = None
 
     def _drive_report(self):
         """What each SSD did in this step. A part that took over 3 times the usual counts as a stall."""
@@ -830,8 +858,16 @@ class StreamingMagi2Win:
         if rebalance(speeds):
             print(f"[ssd] first drive is faster: it now reads layers {', '.join(map(str, SWING_LAYERS))} too", flush=True)
 
+    def _read_ahead(self, futs) -> None:
+        for d_i in range(len(self.ex_d)):
+            first_li = _next_layer_on_drive(2, d_i)
+            if first_li is not None:
+                for part in range(PARTS_PER_DRIVE):
+                    futs[d_i][part] = self.ex_d[d_i].submit(self.pinned_slots[d_i].load_part, first_li, part, None)
+
     @torch.no_grad()
     def _step(self, x, text, coords, modality, time_features, valid):
+        room, area_a, area_b, area_c = self._big_blocks(x.shape[0])
         if not self._vram_cache_built:
             self._populate_vram_cache()
         self._ne_events = []
@@ -857,7 +893,12 @@ class StreamingMagi2Win:
         tail_keep = max(8, (valid - v_gen + 63) // 64 + 1)
 
         rope = self.rope_mod(coords)
-        hidden = torch.zeros((S, HIDDEN * NUM_STREAM), dtype=torch.bfloat16, device=dev)
+        hidden = room.view(S, HIDDEN * NUM_STREAM).zero_()
+        # Who holds what, in order. a: attention input, q, gated result | b: qkv, attention result, projection | c: k and v
+        # then a: mlp input, expert result | b: expert input | c: mlp result. A block is only refilled after its last reader.
+        a6, b6, c6 = (area[: S * HIDDEN].view(S, HIDDEN) for area in (area_a, area_b, area_c))
+        a8, b8 = area_a.view(S, HQ, HD), area_b[: S * HQ * HD].view(S, HQ, HD)
+        k_room, v_room = area_c[: 2 * S * HKV * HD].view(2, S, HKV, HD)
         t_rows = (modality == TEXT).nonzero().flatten()
         if t_rows.numel():
             hidden[inv_perm[t_rows]] = F.linear(text.float(), self._g("pre_adapter.text_embedder.weight", torch.float32), self._g("pre_adapter.text_embedder.bias", torch.float32)).to(torch.bfloat16)
@@ -866,13 +907,15 @@ class StreamingMagi2Win:
             hidden[inv_perm[a_rows]] = F.linear(x[a_rows, :64].float(), self._g("pre_adapter.audio_embedder.weight", torch.float32), self._g("pre_adapter.audio_embedder.bias", torch.float32)).to(torch.bfloat16)
         v_rows = (modality == VIDEO).nonzero().flatten()
         if v_rows.numel():
-            for st in range(0, v_rows.numel(), ch):
-                vr = v_rows[st : st + ch]
+            for st in range(0, v_rows.numel(), WIDE_ROWS):
+                vr = v_rows[st : st + WIDE_ROWS]
                 hidden[inv_perm[vr]] = F.linear(x[vr, :48].float(), self._g("pre_adapter.video_embedder.weight", torch.float32), self._g("pre_adapter.video_embedder.bias", torch.float32)).to(torch.bfloat16)
         # Write directly in modality order. A second full hidden tensor costs 5.48 GiB at 119808 rows.
         hidden[inv_perm, : time_features.shape[-1]] = time_features.to(torch.bfloat16)
-        h_in_vid = hidden[: sizes[0] : 16].clone()
-        h_in_aud = hidden[sizes[0] : sizes[0] + sizes[1]].clone()
+        compare = self.fbc_v_thresh > 0.0  # what the step cache compares takes 1.3 GiB in a 10 s film: only when it is on
+        if compare:
+            h_in_vid = hidden[: sizes[0] : 16].clone()
+            h_in_aud = hidden[sizes[0] : sizes[0] + sizes[1]].clone()
 
         futs = [[None] * 8 for _ in range(len(self.ex_d))]
         t_io_wait = 0.0
@@ -880,14 +923,14 @@ class StreamingMagi2Win:
         comp_stream = torch.cuda.current_stream(dev)
 
         for li in range(NUM_LAYERS):
-            if li == 2:
+            if li == 2 and not compare:
+                self._read_ahead(futs)
+            elif li == 2:
                 nv_l, na_l = sizes[0], sizes[1]
-                cur_v = (hidden[:nv_l:16].float() - h_in_vid.float()).to(torch.bfloat16)
-                cur_a = (hidden[nv_l : nv_l + na_l].float() - h_in_aud.float()).to(torch.bfloat16)
+                cur_v, cur_a = _change(hidden[:nv_l:16], h_in_vid), _change(hidden[nv_l : nv_l + na_l], h_in_aud)
                 del h_in_vid, h_in_aud
                 if self.prev_l1_vid is not None and self.prev_l1_vid.shape == cur_v.shape:
-                    d_vid = ((cur_v.float() - self.prev_l1_vid.float()).abs().sum() / self.prev_l1_vid.float().abs().sum().clamp_min(1e-6)).item()
-                    d_aud = ((cur_a.float() - self.prev_l1_aud.float()).abs().sum() / self.prev_l1_aud.float().abs().sum().clamp_min(1e-6)).item()
+                    d_vid, d_aud = _distance(cur_v, self.prev_l1_vid), _distance(cur_a, self.prev_l1_aud)
                     if (
                         self.fbc_v_thresh > 0.0
                         and 2 <= self.step_idx <= 14
@@ -902,12 +945,7 @@ class StreamingMagi2Win:
                         return self.prev_out.to(dev)
                 self.prev_l1_vid, self.prev_l1_aud = cur_v, cur_a
                 self.consec_skips = 0
-                for d_i in range(len(self.ex_d)):
-                    first_li = _next_layer_on_drive(2, d_i)
-                    if first_li is not None:
-                        for part in range(PARTS_PER_DRIVE):
-                            futs[d_i][part] = self.ex_d[d_i].submit(
-                                self.pinned_slots[d_i].load_part, first_li, part, None)
+                self._read_ahead(futs)
 
             nm = 3 if li in MM_LAYERS else 1
             lsz = sizes_pad if nm == 3 else None
@@ -918,35 +956,35 @@ class StreamingMagi2Win:
                 s, self._g(f"{p}.mhc_attn.proj.weight"), self._g(f"{p}.mhc_attn.bias"),
                 lsz, nm, ch,
                 norm_w=self._g(f"{p}.attention.pre_norm.weight"),
-                norm_sizes=(lsz if nm == 3 else None),
+                norm_sizes=(lsz if nm == 3 else None), out=a6,
             )
             g_gate = self._dense_lin(f"{p}.attention.linear_g.weight", inp_n, lsz, nm, ch)
-            qkv = self._dense_lin(f"{p}.attention.linear_qkv.weight", inp_n, lsz, nm, ch)
+            qkv = self._dense_lin(f"{p}.attention.linear_qkv.weight", inp_n, lsz, nm, ch, out_buf=area_b.view(S, -1))
             del inp_n
             q_s, k_s, v_s = qkv.split([HQ * HD, HKV * HD, HKV * HD], dim=1)
             q_seq = triton_rope_gate.triton_rmsnorm_gather_rope(
                 q_s.view(S, HQ, HD), self._g(f"{p}.attention.q_norm.weight"), inv_perm, rope,
-                sizes=(lsz if nm == 3 else None),
+                sizes=(lsz if nm == 3 else None), out=a8,
             )
             k_seq = triton_rope_gate.triton_rmsnorm_gather_rope(
                 k_s.view(S, HKV, HD), self._g(f"{p}.attention.k_norm.weight"), inv_perm, rope,
-                sizes=(lsz if nm == 3 else None),
+                sizes=(lsz if nm == 3 else None), out=k_room,
             )
-            v_seq = v_s.reshape(S, HKV, HD)[inv_perm].contiguous()
+            v_seq = torch.index_select(v_s.view(S, HKV, HD), 0, inv_perm, out=v_room)
             del qkv, q_s, k_s, v_s
 
             sinks = self._g(f"{p}.attention.sinks", torch.float32)
             attn_begin = torch.cuda.Event(enable_timing=True)
             attn_end = torch.cuda.Event(enable_timing=True)
             attn_begin.record(comp_stream)
-            attn_out_seq = chunked_attn_sinks_sage(q_seq, k_seq, v_seq, sinks, valid, keep_frac, tail_keep_blocks=tail_keep)
+            attn_out_seq = chunked_attn_sinks_sage(q_seq, k_seq, v_seq, sinks, valid, keep_frac, tail_keep_blocks=tail_keep, out=b8)
             attn_end.record(comp_stream)
             attn_events.append((attn_begin, attn_end))
             del q_seq, k_seq, v_seq
 
-            attn_gated = triton_rope_gate.triton_gather_sigmoid_gate(attn_out_seq, perm, g_gate)
+            attn_gated = triton_rope_gate.triton_gather_sigmoid_gate(attn_out_seq, perm, g_gate, out=a8)
             del attn_out_seq, g_gate
-            attn_proj = self._dense_lin(f"{p}.attention.linear_proj.weight", attn_gated, lsz, nm, ch)
+            attn_proj = self._dense_lin(f"{p}.attention.linear_proj.weight", attn_gated, lsz, nm, ch, out_buf=b6)
             del attn_gated
             triton_mhc.triton_mhc_post_inplace(s, attn_proj, h_post, h_res)
             del attn_proj, h_post, h_res
@@ -955,10 +993,10 @@ class StreamingMagi2Win:
                 s, self._g(f"{p}.mhc_mlp.proj.weight"), self._g(f"{p}.mhc_mlp.bias"),
                 lsz, nm, ch,
                 norm_w=self._g(f"{p}.mlp.pre_norm.weight"),
-                norm_sizes=sizes_pad,
+                norm_sizes=sizes_pad, out=a6,
             )
+            mlp_out = c6
             if li in MM_LAYERS:
-                mlp_out = torch.empty((S, HIDDEN), dtype=torch.bfloat16, device=dev)
                 w_gu = self._g(f"{p}.mlp.gate_up_proj.weight").view(3, -1, HIDDEN)
                 w_dn = self._g(f"{p}.mlp.down_proj.weight").view(3, HIDDEN, -1)
                 gk_gu = f"{p}.mlp.gate_up_proj.weight"
@@ -980,8 +1018,7 @@ class StreamingMagi2Win:
                     off += sz
                 del inp_n, w_gu, w_dn
             else:
-                mid = self._dense_lin(f"{p}.mlp.split_linear.weight", inp_n, None, 1, ch)
-                mlp_out = torch.empty((S, HIDDEN), dtype=torch.bfloat16, device=dev)
+                mid = self._dense_lin(f"{p}.mlp.split_linear.weight", inp_n, None, 1, ch, out_buf=b8.view(S, -1))
                 gk_sgu = f"{p}.mlp.shared_gate_up_proj.weight"
                 gk_sdn = f"{p}.mlp.shared_down_proj.weight"
                 w_sgu = self._g(gk_sgu)
@@ -1038,7 +1075,7 @@ class StreamingMagi2Win:
                 nxt_li = _next_layer_on_drive(li + 1, drv)
 
                 heads = mid.view(S, MOE_HEADS, D_HEAD)
-                routed_h = torch.empty_like(heads)
+                routed_h = a8.view(S, MOE_HEADS, D_HEAD)
                 moe_begin = torch.cuda.Event(enable_timing=True)
                 moe_end = torch.cuda.Event(enable_timing=True)
                 moe_begin.record(comp_stream)
@@ -1117,8 +1154,9 @@ class StreamingMagi2Win:
         out = torch.zeros((S, 64), dtype=torch.float32, device=dev)
         if v_rows.numel():
             wv = self._g("post_adapter.final_linear_video.weight", torch.float32)
-            for st in range(0, v_rows.numel(), ch):
-                vr = v_rows[st : st + ch]
+            rows = ch if S <= LONG_FILM else WIDE_ROWS  # the piece size changes the last digit: short films keep theirs
+            for st in range(0, v_rows.numel(), rows):
+                vr = v_rows[st : st + rows]
                 out[vr, :48] = F.linear(rms_norm(hidden[inv_perm[vr]], None, [], 1e-6, torch.float32), wv)
             del wv
         if a_rows.numel():

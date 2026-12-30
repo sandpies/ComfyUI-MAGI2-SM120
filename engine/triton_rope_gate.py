@@ -134,12 +134,14 @@ def triton_rmsnorm_gather_rope(
     rope: torch.Tensor,
     sizes: list[int] | None = None,
     eps: float = 1e-6,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Fused RMSNorm + gather(inv_perm) + RoPE in 1 launch (accepts strided q/k view into qkv!)."""
     S, H, D = x.shape
     assert D == 128 and rope.shape[-1] == 96 and x.stride(1) == 128 and x.stride(2) == 1
     rf = rope if (rope.dtype == torch.float32 and rope.is_contiguous()) else rope.float().contiguous()
-    out = torch.empty((S, H, D), dtype=torch.bfloat16, device=x.device)
+    if out is None:
+        out = torch.empty((S, H, D), dtype=torch.bfloat16, device=x.device)
     is_mm = weight.numel() > 128
     sz0 = sizes[0] if (is_mm and sizes) else 0
     sz01 = (sizes[0] + sizes[1]) if (is_mm and sizes) else 0
@@ -160,11 +162,12 @@ def triton_gather_rope(x: torch.Tensor, inv_perm: torch.Tensor, rope: torch.Tens
     return out
 
 
-def triton_gather_sigmoid_gate(attn_out_seq: torch.Tensor, perm: torch.Tensor, g_gate: torch.Tensor) -> torch.Tensor:
+def triton_gather_sigmoid_gate(attn_out_seq: torch.Tensor, perm: torch.Tensor, g_gate: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
     """attn_out_seq: [S, HQ, 128] bf16, perm: [S] int64, g_gate: [S, HQ] bf16 -> [S, HQ*128] bf16."""
     S, HQ, D = attn_out_seq.shape
     assert D == 128
-    out = torch.empty((S, HQ, D), dtype=attn_out_seq.dtype, device=attn_out_seq.device)
+    if out is None:
+        out = torch.empty((S, HQ, D), dtype=attn_out_seq.dtype, device=attn_out_seq.device)
     _gather_sigmoid_gate_kernel[(S, HQ)](attn_out_seq, perm, g_gate, out, S, HQ=HQ, num_warps=2)
     return out.view(S, HQ * D)
 

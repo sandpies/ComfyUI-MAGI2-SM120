@@ -214,6 +214,7 @@ def triton_mhc_pre_chunked(
     norm_w: torch.Tensor | None = None,
     norm_sizes: list[int] | None = None,
     eps: float = 1e-6,
+    out: torch.Tensor | None = None,
 ):
     """mHC pre-pass with zero FP32 [chunk, 24576] allocation and optional fused RMSNorm.
 
@@ -223,7 +224,7 @@ def triton_mhc_pre_chunked(
     D_FLAT = 4 * C
     h_post = torch.empty((T, 4), dtype=s.dtype, device=s.device)
     h_res = torch.empty((T, 4, 4), dtype=s.dtype, device=s.device)
-    mixed = torch.empty((T, C), dtype=s.dtype, device=s.device)
+    mixed = out if out is not None else torch.empty((T, C), dtype=s.dtype, device=s.device)
     pw_bf = proj_w.to(torch.bfloat16)
     bf = bias.float()
 
