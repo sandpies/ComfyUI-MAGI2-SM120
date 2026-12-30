@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine"))
@@ -19,6 +20,13 @@ SECOND_DRIVE_LAYERS = {3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 32, 3
 META = ["audio_latent_stats.safetensors", "config.json", "configs.json", "configs/magi2.json", "model.safetensors.index.json", "quant_config.json", "model-00001-of-00037.safetensors"]
 EXTRAS = ("text_encoder", "vae", "turbo_vae", "ear_vae", "loras")
 ONE, FIRST, SECOND = 385, 270, 120  # GB, with the 24 GB FP8 pack
+MAIN = "model-00001-of-00037.safetensors"  # everything but the experts, 37 GB. With packed experts only the FP8 pack made from it stays.
+PACKED_REPO = "sandpies/magi2-exp-01"
+PACKED = {"small": ("packed_experts_small", 218), "big": ("packed_experts", 268)}  # name in <folder>/experts -> (folder in the repo, GB for everything)
+
+
+def packed_plan(first: str, size: str) -> list[tuple[str, str]]:
+    return [(f"experts_L{n:02d}.safetensors", os.path.join(first, "experts", size)) for n in range(2, 38)]
 
 
 def plan(first: str, second: str) -> list[tuple[str, str]]:
@@ -29,8 +37,8 @@ def plan(first: str, second: str) -> list[tuple[str, str]]:
     return jobs
 
 
-def room(first: str, second: str) -> None:
-    need = {first: FIRST, second: SECOND} if second else {first: ONE}
+def room(first: str, second: str, experts: str = "nvfp4") -> None:
+    need = {first: PACKED[experts][1]} if experts in PACKED else {first: FIRST, second: SECOND} if second else {first: ONE}
     for root, gb in need.items():
         os.makedirs(root, exist_ok=True)
         have = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs) / 1e9
@@ -63,18 +71,47 @@ def reuse(folders: list[str], first: str, jobs: list[tuple[str, str]]) -> None:
                     copy_known(src, os.path.join(first, os.path.relpath(src, old)))
 
 
+def fetch_packed(name: str, folder: str, size: str) -> None:
+    """One file of our experts. A stopped download goes on where it was."""
+    from huggingface_hub import hf_hub_download
+
+    if os.path.isfile(os.path.join(folder, name)):
+        return
+    tmp = os.path.join(folder, ".part")
+    got = hf_hub_download(PACKED_REPO, f"{PACKED[size][0]}/{name}", local_dir=tmp)
+    os.replace(got, os.path.join(folder, name))
+
+
+def fp8_pack(first: str) -> None:
+    """Makes the FP8 pack. The 37 GB file it is made from goes again, but only if it was downloaded here for this."""
+    base = os.path.join(first, "base")
+    if all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{x}")) for x in ("bin", "json")):
+        return
+    from huggingface_hub import hf_hub_download
+
+    here = os.path.join(base, MAIN)
+    ours = not os.path.isfile(here)
+    src = here if not ours else hf_hub_download(BASE_REPO, MAIN, local_dir=os.path.join(first, ".for_fp8"))
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine", "fp8_dense.py"), "--pack", "--src", src, "--out-dir", base], check=True)
+    if ours:
+        shutil.rmtree(os.path.join(first, ".for_fp8"))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default=pack_paths.CHECKPOINT)
     ap.add_argument("--second-dir", default=pack_paths.CHECKPOINT_2, help='a folder on a second SSD, or "none"')
     ap.add_argument("--copy-from", default="", help="folders that already hold model files, separated by ;")
     ap.add_argument("--turbo-lora", action="store_true", help="also fetch Alissonerdx's DMD2 LoRA")
+    ap.add_argument("--experts", default="nvfp4", choices=["nvfp4", *PACKED], help="small or big: our packed experts, one SSD, far less to read")
     args = ap.parse_args()
     first, second = args.dir, "" if args.second_dir.strip().lower() == "none" else args.second_dir
     from huggingface_hub import hf_hub_download, snapshot_download
 
-    room(first, second)
-    jobs = plan(first, second)
+    packed = args.experts in PACKED
+    second = "" if packed else second
+    room(first, second, args.experts)
+    jobs = [(n, d) for n, d in plan(first, "") if n in META and n != MAIN] if packed else plan(first, second)
     reuse([p.strip() for p in args.copy_from.split(";") if p.strip()], first, jobs)
     at = lambda name: os.path.join(first, name)
     snapshot_download("sand-ai/MAGI-2-TurboVAED", local_dir=at("turbo_vae"))
@@ -85,6 +122,10 @@ def main() -> None:
     snapshot_download("Qwen/Qwen3.5-27B", local_dir=at("text_encoder"))
     for name, folder in jobs:
         hf_hub_download(BASE_REPO, name, local_dir=folder)
+    if packed:
+        fp8_pack(first)
+        for name, folder in packed_plan(first, args.experts):
+            fetch_packed(name, folder, args.experts)
     print("All files are in place.")
 
 

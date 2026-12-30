@@ -264,7 +264,7 @@ function modelStatus(node) {
     let turn = 0, timer = 0;
     const line = (mark, cls, text) => el("div", `m2r-line ${cls}`, { title: text }, el("i", "", { textContent: mark }), el("span", "", { textContent: text }));
     async function look() {
-        const mine = ++turn, ask = Object.fromEntries(["c_root", "d_root", "drives", "ssds"].map((n) => [n, String(named(n)?.value ?? "")]));
+        const mine = ++turn, ask = Object.fromEntries(["c_root", "d_root", "drives", "ssds", "experts"].map((n) => [n, String(named(n)?.value ?? "")]));
         let got;
         try {
             const res = await api.fetchApi("/magi2_sm120/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask) });
@@ -291,7 +291,7 @@ function modelStatus(node) {
         node.setSize([node.size[0], node.size[1] + node.computeSize()[1] - before]);
         node.graph?.setDirtyCanvas(true, true);
     };
-    for (const n of ["c_root", "d_root", "drives", "ssds"]) {
+    for (const n of ["c_root", "d_root", "drives", "ssds", "experts"]) {
         const w = named(n), before = w?.callback;
         if (w) w.callback = function (...a) { const r = before?.apply(this, a); soon(); return r; };
     }

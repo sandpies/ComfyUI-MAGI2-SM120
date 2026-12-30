@@ -41,8 +41,13 @@ def _encoder_missing(folder: str) -> int:
     return sum(not os.path.isfile(os.path.join(folder, n)) for n in names)
 
 
-def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", other: str = "") -> dict:
-    """{"folder", "second", "ok", "parts": [{"name", "state": ok | missing | optional, "text"}], "error", "hint"}"""
+def packed_missing(folder: str) -> list[int]:
+    return [n for n in LAYERS if not os.path.isfile(os.path.join(folder, f"experts_L{n:02d}.safetensors"))]
+
+
+def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", other: str = "", experts: str = "") -> dict:
+    """{"folder", "second", "ok", "parts": [{"name", "state": ok | missing | optional, "text"}], "error", "hint"}
+    experts: a folder with other expert weights. The 36 NVFP4 files are not needed then, and model-00001 only until the FP8 pack is made."""
     has = lambda *p: os.path.isfile(os.path.join(first, *p))
     parts: list[dict] = []
 
@@ -52,11 +57,20 @@ def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", ot
     bases = drive_list(first, second, drives)
     shard = lambda b, n: os.path.isfile(os.path.join(b, f"model-{n:05d}-of-00037.safetensors"))
     layers = [[b for b in bases if shard(b, n)] for n in LAYERS]
-    found = sum(bool(x) for x in layers) + has("base", "model-00001-of-00037.safetensors")
+    fp8 = has("base", "non_exp_fp8.bin") and has("base", "non_exp_fp8.json")
+    main = has("base", "model-00001-of-00037.safetensors")
+    found = sum(bool(x) for x in layers) + main
     where = f", on {len(bases)} SSDs" if len(bases) > 1 else ", on 1 SSD"
-    add("Video model", "ok" if found == 37 else "missing", f"{found} of 37 files{where}")
     hint = ""
-    if not str(drives or "").strip():
+    if experts:
+        add("Video model", "ok" if main or fp8 else "missing", "found" if main or fp8 else "model-00001 or the FP8 pack is needed")
+        packed = os.path.isfile(os.path.join(experts, "experts_L02.safetensors")) or os.path.basename(os.path.dirname(experts)) == "experts"
+        gone = len(packed_missing(experts)) if packed else 0
+        text = f"{len(LAYERS) - gone} of {len(LAYERS)} files" if packed else "MAGI-MQ"
+        add("Experts", "missing" if gone else "ok", f"{os.path.basename(experts)}, {text}")
+    else:
+        add("Video model", "ok" if found == 37 else "missing", f"{found} of 37 files{where}")
+    if not experts and not str(drives or "").strip():
         if ssds == "2 SSDs" and len(bases) == 1:
             typed = second and os.path.normcase(second) != os.path.normcase(first)
             add("Second SSD", "missing", f"no base folder in {second}" if typed else "type its folder above, or choose 1 SSD")
@@ -70,7 +84,6 @@ def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", ot
     add("Picture decoders", "ok" if picture else "missing", "found" if picture else "not found")
     sound = has("ear_vae", "pretrained_weight", "ear_vae_44k.pyt") and has("base", "audio_latent_stats.safetensors")
     add("Sound decoder", "ok" if sound else "missing", "found" if sound else "not found")
-    fp8 = has("base", "non_exp_fp8.bin") and has("base", "non_exp_fp8.json")
     add("FP8 pack", "ok" if fp8 else "optional", "found, saves 12 GB of RAM" if fp8 else "not made yet (run the setup)")
     error = ""
     gone = [p["name"].lower() for p in parts if p["state"] == "missing"]

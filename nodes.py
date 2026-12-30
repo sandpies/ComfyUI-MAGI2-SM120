@@ -98,10 +98,19 @@ def _folders(first: str = "", second: str = "", ssds: str = "auto") -> tuple[str
     return first, second or ("" if typed else pack_paths.CHECKPOINT_2) or first
 
 
-def _check_model(first, second, drives, ssds) -> dict:
+def _check_model(first, second, drives, ssds, experts=None) -> dict:
     one, two = _folders(first, second, ssds)
     other = _folders(first, second)[1]
-    return model_check.check(one, two, drives or "", ssds or "auto", other)
+    try:
+        folder = _expert_folder(one, experts or NVFP4)
+    except FileNotFoundError as e:
+        return {"folder": one, "second": "", "ok": False, "parts": [{"name": "Experts", "state": "missing", "text": str(e)}], "error": str(e), "hint": ""}
+    got = model_check.check(one, two, drives or "", ssds or "auto", other, folder)
+    others = [n for n in _expert_choices(one) if n != NVFP4]
+    if not got["ok"] and not folder and others and not got["hint"] and any(p["name"] == "Video model" and p["state"] == "missing" for p in got["parts"]):
+        got["hint"] = f"This folder has other experts: choose {' or '.join(others)} under experts"
+        got["error"] += f". {got['hint']}"
+    return got
 
 
 def _loader_folder(graph) -> str:
@@ -145,7 +154,8 @@ def _engine_for(s: dict):
     cfg = (s["c_root"], s["d_root"], tuple(drives), s["bounce_mib"], want_fp8, *extra)
     if _ENGINE_CACHE["engine"] is None or _ENGINE_CACHE["cfg"] != cfg:
         _release_engine()
-        gwin.configure_drives(drives)
+        if not s["experts"]:  # other expert files say themselves where they are
+            gwin.configure_drives(drives)
         _ENGINE_CACHE["engine"] = gwin.StreamingMagi2Win(
             device="cuda",
             keep_frac_late=s["keep_frac"],
@@ -237,20 +247,32 @@ class Magi2SM120LoraLoader:
 NVFP4 = "NVFP4"
 
 
-def _expert_choices() -> list[str]:
-    """NVFP4 from the base folder, and every folder with MAGI-MQ files in <checkpoint>/mmq."""
-    own = os.path.join(pack_paths.CHECKPOINT or "", "mmq")
-    found = sorted(e.name for e in os.scandir(own) if e.is_dir()) if os.path.isdir(own) else []
-    return [NVFP4, *found]
+EXPERT_FOLDERS = ("experts", "mmq")  # <checkpoint>/experts/<name>: our packed files, <checkpoint>/mmq/<name>: MAGI-MQ
+
+
+def _expert_choices(c_root: str = "") -> list[str]:
+    """NVFP4 from the base folder, and every folder in <checkpoint>/experts and <checkpoint>/mmq."""
+    found = []
+    for kind in EXPERT_FOLDERS:
+        own = os.path.join(c_root or pack_paths.CHECKPOINT or "", kind)
+        found += sorted(e.name for e in os.scandir(own) if e.is_dir() and not e.name.startswith(".")) if os.path.isdir(own) else []
+    return [NVFP4, *dict.fromkeys(found)]
+
+
+def _expert_default() -> str:
+    """NVFP4 if its files are there, else the first other choice."""
+    choices, base = _expert_choices(), os.path.join(pack_paths.CHECKPOINT or "", "base", "model-00002-of-00037.safetensors")
+    return NVFP4 if len(choices) == 1 or os.path.isfile(base) else choices[1]
 
 
 def _expert_folder(c_root: str, choice: str) -> str:
-    """The folder of a MAGI-MQ quant; empty for NVFP4. A folder that is gone is an error, never a silent NVFP4 render."""
+    """The folder of these experts; empty for NVFP4. A folder that is gone is an error, never a silent NVFP4 render."""
     if choice == NVFP4:
         return ""
-    folder = os.path.join(c_root, "mmq", choice)
-    if os.path.basename(choice) != choice or not os.path.isdir(folder):
-        raise FileNotFoundError(f"There is no folder {folder}")
+    folders = [os.path.join(c_root, kind, choice) for kind in EXPERT_FOLDERS]
+    folder = next((f for f in folders if os.path.basename(choice) == choice and os.path.isdir(f)), None)
+    if folder is None:
+        raise FileNotFoundError(f"There is no folder {folders[0]}")
     return folder
 
 
@@ -280,15 +302,17 @@ class Magi2SM120Loader:
                 "vram_cache_gib": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 12.0, "step": 0.5, "advanced": True}),
                 "bounce_mib": ("INT", {"default": 1280, "min": 0, "max": 2048, "step": 128, "advanced": True}),
                 "ssds": (list(model_check.SSDS), {"default": "auto"}),
-                "experts": (_expert_choices(), {"default": NVFP4, "tooltip": "Which expert weights to use. MAGI-MQ: put each quant in its own folder under mmq, next to the base folder."}),
+                "experts": (_expert_choices(), {"default": _expert_default(), "tooltip": "Which expert weights to use. The setup puts the packed ones in experts, next to the base folder: they are smaller, so every step is faster. MAGI-MQ goes in mmq, each quant in its own folder."}),
                 "experts_in_ram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 256.0, "step": 1.0, "advanced": True, "tooltip": "GiB of experts that stay in RAM and are not read from the SSD again. -1: what is free, minus 12 GiB. The film stays the same, only faster."}),
                 "experts_in_vram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 64.0, "step": 0.5, "advanced": True, "tooltip": "GiB of experts that stay on the card. -1: all that the film leaves free. The film stays the same, only faster."}),
             },
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, c_root="", d_root="", drives="", ssds="auto", experts=NVFP4):
-        wrong = _check_model(c_root, d_root, drives, ssds)["error"]
+    def VALIDATE_INPUTS(cls, c_root="", d_root="", drives="", ssds="auto", experts=NVFP4, non_exp_fp8="auto"):
+        wrong = _check_model(c_root, d_root, drives, ssds, experts)["error"]
+        if not wrong and non_exp_fp8 == "off" and not os.path.isfile(os.path.join(_folders(c_root, d_root, ssds)[0], "base", "model-00001-of-00037.safetensors")):
+            wrong = "FP8 is off, but the full file model-00001 is not here. Set FP8 to auto."
         if wrong or experts == NVFP4:
             return wrong or True
         try:
@@ -574,7 +598,7 @@ class Magi2SM120OmniEncode:
 @PromptServer.instance.routes.post("/magi2_sm120/check")
 async def _check_route(request):
     data = await request.json()
-    return web.json_response(_check_model(data.get("c_root"), data.get("d_root"), data.get("drives"), data.get("ssds")))
+    return web.json_response(_check_model(data.get("c_root"), data.get("d_root"), data.get("drives"), data.get("ssds"), data.get("experts")))
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/compose")

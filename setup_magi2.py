@@ -94,7 +94,18 @@ def ask_folder(question: str, drives: list[dict], need: int, used: str = "", sav
         print("  That drive does not exist. Example: E:/magi2_ckpt")
 
 
-def choose(drives: list[dict]) -> tuple[str, str]:
+def choose_experts() -> str:
+    print("\nWhich expert weights?")
+    print(f"  1 = small: about {download_models.PACKED['small'][1]} GB in all, the least to read in every step")
+    print(f"  2 = big:   about {download_models.PACKED['big'][1]} GB in all, closer to the original")
+    print(f"  3 = NVFP4: about {download_models.ONE} GB in all, can be split over two SSDs")
+    return {"1": "small", "2": "big", "3": "nvfp4"}[ask("1, 2 or 3", ("1", "2", "3"), "3")]
+
+
+def choose(drives: list[dict], experts: str = "nvfp4") -> tuple[str, str]:
+    if experts != "nvfp4":
+        saved = pack_paths.CHECKPOINT if os.path.isfile(PATHS) else ""
+        return ask_folder("Where should it go?", drives, download_models.PACKED[experts][1], saved=saved), ""
     print("\nHow many SSDs should the model use?")
     print(f"  1 = simple: everything in one folder, about {download_models.ONE} GB")
     print(f"  2 = faster loading: about {download_models.FIRST} GB on one and {download_models.SECOND} GB on another")
@@ -113,26 +124,28 @@ def choose(drives: list[dict]) -> tuple[str, str]:
             return first, ""
 
 
-def steps(first: str, second: str) -> tuple[dict, list[tuple[str, list[str]]]]:
+def steps(first: str, second: str, experts: str = "nvfp4") -> tuple[dict, list[tuple[str, list[str]]]]:
     repo = pack_paths.setting("repo")
     settings = {"repo": repo, "checkpoint": first, "checkpoint_2": second}
     py, todo = sys.executable, []
     if not os.path.isfile(os.path.join(pack_paths.MAGI2_REPO, "inference", "pipeline", "pipeline.py")):
         todo.append(("Sand AI's inference code", ["git", "clone", "--depth", "1", MAGI2_URL, pack_paths.MAGI2_REPO]))
-    fetch = [py, os.path.join(PACK, "download_models.py"), "--dir", first, "--second-dir", second or "none"]
+    fetch = [py, os.path.join(PACK, "download_models.py"), "--dir", first, "--second-dir", second or "none", "--experts", experts]
     old = [p for p in (pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) if p and os.path.isdir(p)]
     fetch += ["--copy-from", ";".join(old)] if old else []
     todo.append(("The model (this is the long one)", fetch))
     base = os.path.join(first, "base")
-    if not all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{x}")) for x in ("bin", "json")):
+    if experts == "nvfp4" and not all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{x}")) for x in ("bin", "json")):
         shard = os.path.join(base, "model-00001-of-00037.safetensors")
         pack = [py, os.path.join(PACK, "engine", "fp8_dense.py"), "--pack", "--src", shard, "--out-dir", base]
         todo.append(("FP8 pack (saves 12 GB of RAM)", pack))
     return settings, todo
 
 
-def show_model(first: str, second: str) -> bool:
-    got = model_check.check(first, second)
+def show_model(first: str, second: str, experts: str = "") -> bool:
+    if not experts and not os.path.isfile(os.path.join(first, "base", "model-00002-of-00037.safetensors")):
+        experts = next((n for n in download_models.PACKED if os.path.isdir(os.path.join(first, "experts", n))), "")
+    got = model_check.check(first, second, experts=os.path.join(first, "experts", experts) if experts in download_models.PACKED else "")
     print(f"\nModel folder: {got['folder']}" + (f"\nSecond SSD:   {got['second']}" if got["second"] else ""))
     for p in got["parts"]:
         print(f"  [{ {'ok': 'ok', 'missing': 'MISSING', 'optional': 'not yet'}[p['state']] }] {p['name']}: {p['text']}")
@@ -149,8 +162,9 @@ def main() -> int:
     show_pc(drives)
     if args.check:
         return 0 if show_model(pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) else 1
-    first, second = choose(drives)
-    settings, todo = steps(first, second)
+    experts = choose_experts()
+    first, second = choose(drives, experts)
+    settings, todo = steps(first, second, experts)
     print("\nThis will happen:")
     print(f"  0. Save your folders in {PATHS}")
     for i, (title, _) in enumerate(todo, 1):
@@ -181,7 +195,7 @@ def main() -> int:
         if code:
             print("\nThis step did not finish. Run the setup again: it goes on from here.")
             return 1
-    if not show_model(first, second):
+    if not show_model(first, second, experts):
         return 1
     print("\nDone. Start ComfyUI and open a workflow from the pack's workflows folder.")
     return 0
