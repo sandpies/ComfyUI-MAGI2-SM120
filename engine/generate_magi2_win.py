@@ -61,6 +61,9 @@ import inspect
 
 _SAGE_HAS_RET_KMEAN = "return_k_mean" in inspect.signature(quantize_sage_kv_sm120).parameters
 _SAGE_HAS_RET_LSE = "return_lse" in inspect.signature(bsa.bsa_attn_sm120_blk64_sage_fwd).parameters
+_SAGE_KV_SIZES = "block_sizes" in inspect.signature(quantize_sage_kv_sm120).parameters
+_SAGE_FWD_SIZES = "block_sizes" in inspect.signature(bsa.bsa_attn_sm120_blk64_sage_fwd).parameters
+_BF16_FWD_SIZES = "block_sizes" in inspect.signature(bsa.bsa_attn_sm120_blk64_fwd).parameters
 
 import fp8_dense
 import magi2_winio as wio
@@ -141,6 +144,26 @@ def configure_drives(roots: list[str]) -> None:
     LAYER_DRIVE = new_map
     counts = [sum(1 for v in LAYER_DRIVE.values() if v == i) for i in range(len(clean))]
     print(f"[stream] Drives configured: {list(zip(clean, counts))}", flush=True)
+
+
+# Layers the first drive takes over when it is much faster. Measured: 5.2 against 3.3 GiB/s, 4.6 s less waiting per step.
+SWING_LAYERS = (7, 15, 23)
+SWING_RATIO = 1.35
+
+
+def rebalance(speeds: list[float]) -> bool:
+    """After a measured step: give the faster first drive more layers, if it holds a copy of the same size.
+    Only for the standard split; own drive lists and one-drive setups stay as they are."""
+    if len(DRIVE_ROOTS) != 2 or min(speeds) <= 0 or speeds[0] < SWING_RATIO * speeds[1]:
+        return False
+    if any(drive != (1 if li in D_LAYERS else 0) for li, drive in LAYER_DRIVE.items()):
+        return False
+    for li in SWING_LAYERS:
+        one, two = (os.path.join(root, f"model-{li:05d}-of-00037.safetensors") for root in DRIVE_ROOTS)
+        if not os.path.isfile(one) or os.path.getsize(one) != os.path.getsize(two):
+            return False
+    LAYER_DRIVE.update({li: 0 for li in SWING_LAYERS})
+    return True
 
 
 _ENV_DRIVES = os.environ.get("MAGI2_DRIVES", "").strip()
@@ -266,6 +289,7 @@ class PinnedWinSlot:
                 print(f"[stream] NOTE: cudaHostRegister({self.buf.size/1024**3:.2f} GiB) rc={rc} -> falling back to unpinned VirtualAlloc", flush=True)
         arr = np.ctypeslib.as_array((ctypes.c_uint8 * self.buf.size).from_address(self.buf.ptr))
         self.raw_t = torch.from_numpy(arr)
+        self.part_times = []  # seconds of pure reading, one per 864 MiB part
 
     def load_part(self, layer_idx: int, part: int, previous_copy):
         # Each drive owns eight independent 864 MiB regions. Refill a region
@@ -278,6 +302,7 @@ class PinnedWinSlot:
         if pos + PART_STRIDE > self.buf.size:
             raise ValueError("Expert staging slot is too small")
         tensors = []
+        t0 = time.perf_counter()
         for (off, length), shape in zip(plan[4 * part:4 * part + 4], shapes):
             # The header can end inside a sector. Each field has its own
             # extra page so unbuffered tail reads cannot overwrite a neighbor.
@@ -288,6 +313,7 @@ class PinnedWinSlot:
                                            self.buf.ptr + pos, chunk_bytes=8 * 1024 * 1024, qd=8)
             tensors.append(self.raw_t[pos + skip:pos + skip + length].view(shape))
             pos += length + 4096
+        self.part_times.append(time.perf_counter() - t0)
         return tensors
 
     def close(self):
@@ -368,6 +394,15 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
     s_pad = nb * blk
     k_sel = nb if keep_frac >= 0.999 else min(nb, max(tail_keep_blocks + 2, int(round(nb * keep_frac))))
     pad = s_pad - valid
+    # A zero key still contributes to softmax. Exclude padding from both the
+    # K/V statistics and the denominator used for learned attention sinks.
+    sizes_kw = {}
+    if pad:
+        counts = torch.full((nb,), blk, device=q.device, dtype=torch.int32)
+        counts[-1] = blk - pad
+        sizes_kw = {"block_sizes": counts}
+    kv_kw = sizes_kw if _SAGE_KV_SIZES else {}
+    fwd_kw = sizes_kw if (_SAGE_FWD_SIZES if _SAGE_HAS_RET_LSE else _BF16_FWD_SIZES) else {}
     out_full = torch.zeros_like(q)
     q2k_dense = torch.arange(nb, device="cuda", dtype=torch.int32).view(1, 1, 1, nb).expand(1, 8, nb, nb).contiguous() if k_sel >= nb else None
     blk_idx = torch.arange(nb, device="cuda")
@@ -395,14 +430,14 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
             v_bhsd = vg.permute(1, 0, 2).unsqueeze(0).contiguous()
             q_i8, q_scale = quantize_sage_q_sm120(q_bhsd)
             if _SAGE_HAS_RET_KMEAN:
-                k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True)
+                k_i8, v_f8, k_scale, v_scale, k_mean = quantize_sage_kv_sm120(k_bhsd, v_bhsd, return_k_mean=True, **kv_kw)
             else:
-                k_i8, v_f8, k_scale, v_scale = quantize_sage_kv_sm120(k_bhsd, v_bhsd)
-                k_mean = k_bhsd.float().mean(dim=2)
+                k_i8, v_f8, k_scale, v_scale = quantize_sage_kv_sm120(k_bhsd, v_bhsd, **kv_kw)
+                k_mean = k_bhsd[:, :, :valid if kv_kw else s_pad].float().mean(dim=2)
             del k_bhsd, v_bhsd
             og, lse = bsa.bsa_attn_sm120_blk64_sage_fwd(
                 q_i8, k_i8, v_f8, q_scale, k_scale, v_scale, q2k, k_sel,
-                backend="cute_dsl", return_lse=True,
+                backend="cute_dsl", return_lse=True, **fwd_kw,
             )
             del q_i8, k_i8, v_f8, q_scale, k_scale, v_scale
             k_corr = torch.einsum("bhsd,bkd->bhs", q_bhsd[:, :, :valid].float(), k_mean.float()) * (HD ** -0.5)
@@ -415,7 +450,7 @@ def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8
             del og, lse_true, wt, qg, kg, vg
         else:
             # FlashInfer 0.7.7 Windows wheel: BF16 SM120 block-64 sparse supports return_lse=True cleanly
-            og, lse = bsa.bsa_attn_sm120_blk64_fwd(qg[None], kg[None], vg[None], q2k, k_sel, return_lse=True)
+            og, lse = bsa.bsa_attn_sm120_blk64_fwd(qg[None], kg[None], vg[None], q2k, k_sel, return_lse=True, **fwd_kw)
             sg = sinks[g * 8 : (g + 1) * 8].float()
             wt = torch.sigmoid(lse[0, :, :valid].transpose(0, 1).float() - sg)
             out_full[:valid, g * 8 : (g + 1) * 8] = (og[0, :valid].float() * wt[..., None]).to(q.dtype)
@@ -758,8 +793,45 @@ class StreamingMagi2Win:
     def __call__(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
-    @torch.no_grad()
     def forward(self, x, text, coords, modality, time_features, valid):
+        for slot in self.pinned_slots:
+            slot.part_times.clear()
+        try:
+            out = self._step(x, text, coords, modality, time_features, valid)
+        except BaseException:
+            self._settle()
+            raise
+        self._drive_report()
+        return out
+
+    def _settle(self):
+        """A step broke off half way: let every read and copy under way end before a buffer is used again."""
+        for ex in self.ex_d:
+            ex.submit(lambda: None).result()  # one worker per drive: this runs after everything already queued
+        for stream in (self.h2d_stream, self.ne_stream, torch.cuda.current_stream(self.device)):
+            with contextlib.suppress(Exception):  # the first error is the one to show
+                stream.synchronize()
+        self.ne_pending, self.ne_index = [None, None], 0
+        self.prev_l1_vid = self.prev_l1_aud = self.prev_out = None
+
+    def _drive_report(self):
+        """What each SSD did in this step. A part that took over 3 times the usual counts as a stall."""
+        times = [list(slot.part_times) for slot in self.pinned_slots]
+        if not all(times):
+            return
+        speeds, text = [], []
+        for root, t in zip(DRIVE_ROOTS, times):
+            usual = sorted(t)[len(t) // 2]
+            speeds.append(PART_STRIDE / 1024**3 / usual)
+            stalls = [x for x in t if x > 3 * usual]
+            note = f", {len(stalls)} stalls ({sum(stalls):.1f}s)" if stalls else ""
+            text.append(f"{os.path.splitdrive(root)[0] or root} {len(t) // PARTS_PER_DRIVE} layers {speeds[-1]:.2f} GiB/s, slowest part {max(t):.2f}s{note}")
+        print("[ssd] " + " | ".join(text), flush=True)
+        if rebalance(speeds):
+            print(f"[ssd] first drive is faster: it now reads layers {', '.join(map(str, SWING_LAYERS))} too", flush=True)
+
+    @torch.no_grad()
+    def _step(self, x, text, coords, modality, time_features, valid):
         if not self._vram_cache_built:
             self._populate_vram_cache()
         self._ne_events = []
