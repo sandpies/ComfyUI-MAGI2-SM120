@@ -2153,9 +2153,9 @@
  "programs": {
   "attention.cubin": "be6336adb2034334",
   "attention_short_block.cubin": "dbe4db366875c138",
-  "experts_128.cubin": "3a484f395faf6fc1",
-  "experts_16.cubin": "1f1f2e4201e2a64e",
-  "experts_32.cubin": "7f9f48ad74638f41",
-  "experts_64.cubin": "246d07ad2ad5108e"
+  "experts_128.cubin": "be81561f70f0ecfc",
+  "experts_16.cubin": "4e38a59e5fd35967",
+  "experts_32.cubin": "865dbae4b8dd7b04",
+  "experts_64.cubin": "1b40014775c9b899"
  }
 }

@@ -16,10 +16,10 @@ _ATTENTION = {
 }
 # rows per tile -> kernel
 _EXPERTS = {
-    16: gpu_code.Program("experts_16.cubin", 89088, 96),
-    32: gpu_code.Program("experts_32.cubin", 37888, 160),
-    64: gpu_code.Program("experts_64.cubin", 47104, 288),
-    128: gpu_code.Program("experts_128.cubin", 63488, 160),
+    16: gpu_code.Program("experts_16.cubin", 60416, 96),
+    32: gpu_code.Program("experts_32.cubin", 65536, 160),
+    64: gpu_code.Program("experts_64.cubin", 74752, 288),
+    128: gpu_code.Program("experts_128.cubin", 91136, 160),
 }
 
 
@@ -141,13 +141,13 @@ def up_first(gate_up_scale):
 
 
 def experts(x, gate_up, up_gate_scale, down, down_scale, ids, share, in_scale, alpha1, alpha2, fc2_scale):
-    """One head of the expert layer. x [N, 384] bf16; gate_up [E, 2 I, 192] and down [E, 384, I/2] packed 4-bit, the gate
+    """One head of the expert layer. x [N, 512] bf16; gate_up [E, 2 I, 256] and down [E, 512, I/2] packed 4-bit, the gate
     rows first; the scales in the swizzled order they have on disk, up_gate_scale after up_first(); ids / share [N, 8]; in_scale a scalar tensor."""
     n_experts, rows2, _ = gate_up.shape
     tokens, width = x.shape
     if not tokens:
         return torch.empty_like(x)
-    if (n_experts, rows2, width, ids.shape[1]) != (256, 4096, 384, 8) or ids.dtype != torch.int32 or share.dtype != torch.float32:
+    if (n_experts, rows2, width, ids.shape[1]) != (256, 4096, 512, 8) or ids.dtype != torch.int32 or share.dtype != torch.float32:
         raise ValueError(f"experts: unexpected input {tuple(gate_up.shape)} {tuple(x.shape)} {tuple(ids.shape)} {ids.dtype}")
     half = rows2 // 2
     x, ids, share = x.contiguous(), ids.contiguous(), share.contiguous()

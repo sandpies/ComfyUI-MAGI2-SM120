@@ -29,8 +29,6 @@ MAGI2_REPO = setting("repo", os.path.join(PACK, "MAGI-2"))
 CHECKPOINT = setting("checkpoint", os.path.normpath(os.path.join(PACK, "..", "..", "models", "magi2")))
 # Optional folder on a second drive whose base/ holds some of the expert shards.
 CHECKPOINT_2 = setting("checkpoint_2")
-# Optional extra library folders, separated by ";" (FlashInfer unpacked outside the venv). The last one wins.
-LIBRARIES = [p.strip() for p in setting("libraries").split(";") if p.strip()]
 
 
 def add_to_path() -> None:
@@ -39,7 +37,7 @@ def add_to_path() -> None:
             f"MAGI-2 inference code not found in {MAGI2_REPO}. Run: git clone https://github.com/SandAI-org/MAGI-2 "
             f'"{os.path.join(PACK, "MAGI-2")}" (or set "repo" in paths.json), then restart ComfyUI.'
         )
-    for p in (*LIBRARIES, MAGI2_REPO, os.path.join(PACK, "engine")):
+    for p in (MAGI2_REPO, os.path.join(PACK, "engine")):
         if os.path.isdir(p):
             if p in sys.path:
                 sys.path.remove(p)
