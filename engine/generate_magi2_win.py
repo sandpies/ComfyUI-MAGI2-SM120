@@ -87,6 +87,10 @@ _fa_stub.__spec__ = importlib.machinery.ModuleSpec("flash_attn", None)
 _fa_stub.flash_attn_func = _sdpa_flash_attn_func
 sys.modules.setdefault("flash_attn", _fa_stub)
 
+import light
+
+light.load_magi2()
+
 from inference.common.magi2_config import DataProxyConfig
 from inference.model.ear_vae import AudioVAE
 from inference.model.magi2 import AUDIO, TEXT, VIDEO, FourierRope, rms_norm
