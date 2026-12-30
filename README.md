@@ -4,6 +4,21 @@ Running a **482B MoE video+audio model** on a single **RTX 5090 (32 GB, SM120)**
 
 Benchmarked against a **64 GB RAM simulated limit** — because apparently suffering in luxury wasn't character-building enough.
 
+## New: packed experts
+
+The experts are most of the model, and every step has to read all of them from your SSD. So we made them smaller: our own packed format, unpacked on the card while it renders.
+
+A 5 s film with sound at `540p` (`896x512`), 12.5 fps, all steps together (loading and decoding not counted):
+
+| | Experts on disk | 16 steps | 6 steps with the turbo LoRA |
+| --- | --- | --- | --- |
+| **Small** | **133 GB** | **4 min 7 s** | **1 min 55 s** |
+| NVFP4 (what we had) | 261 GB | about 7 min, from the time per step | not measured |
+
+RTX 5090, one fast Gen5 SSD, one film each. The whole install shrinks from about 385 GB to about **218 GB**, and new installs do not need the NVFP4 files at all. Smaller experts are a trade: same prompt and seed give you a different take, not the same film twice. There is also a **big** version (181 GB) that stays closer to the original numbers.
+
+<!-- FILMS: chase, NVFP4 / small / small + turbo, once picked -->
+
 ## What you actually get
 
 - **Two-stage `720p @ 25 fps` with stereo audio** in ~**9.8 min** on mid-speed storage (~**5–6 min** projected once storage stops being the bottleneck): 8 small draft steps (`768×432`), enlarge through real pixels (`TurboVAED → bicubic → Wan2.2_VAE`, no latent-resize ghosts), then 4 full-size `720p` refinement steps.
