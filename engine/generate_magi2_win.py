@@ -94,6 +94,9 @@ LAYER_DRIVE: dict[int, int] = {
 }
 
 
+_SHARD_META = {}
+
+
 def configure_drives(roots: list[str]) -> None:
     """Configure 1 or more shard directories; balances/assigns layers 2..37 to drives that hold them."""
     global DRIVE_ROOTS, LAYER_DRIVE, _SHARD_META
@@ -222,7 +225,6 @@ def _shard_path(layer_idx: int) -> str:
     return os.path.join(root, f"model-{layer_idx:05d}-of-00037.safetensors")
 
 
-_SHARD_META = {}
 
 
 def _drive_of(layer_idx: int) -> int:
