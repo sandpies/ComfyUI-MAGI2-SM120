@@ -597,8 +597,8 @@ class StreamingMagi2Win:
         bounce_mib=1280,
         use_fp8_dense: str = "auto",
         expert_folder: str = "",
-        expert_ram_gib: float = 0.0,
-        expert_vram_gib: float = 0.0,
+        expert_ram_gib: float = -1.0,  # below 0: as much as is free
+        expert_vram_gib: float = -1.0,
     ):
         self.device = device
         self.keep_frac_late = keep_frac_late

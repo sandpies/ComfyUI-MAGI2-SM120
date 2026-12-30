@@ -281,8 +281,8 @@ class Magi2SM120Loader:
                 "bounce_mib": ("INT", {"default": 1280, "min": 0, "max": 2048, "step": 128, "advanced": True}),
                 "ssds": (list(model_check.SSDS), {"default": "auto"}),
                 "experts": (_expert_choices(), {"default": NVFP4, "tooltip": "Which expert weights to use. MAGI-MQ: put each quant in its own folder under mmq, next to the base folder."}),
-                "experts_in_ram": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 256.0, "step": 1.0, "advanced": True, "tooltip": "GiB of experts that stay in RAM and are not read from the SSD again. 6 GiB always stay free."}),
-                "experts_in_vram": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 64.0, "step": 0.5, "advanced": True, "tooltip": "GiB of experts that stay on the card. Never more than the film leaves free."}),
+                "experts_in_ram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 256.0, "step": 1.0, "advanced": True, "tooltip": "GiB of experts that stay in RAM and are not read from the SSD again. -1: what is free, minus 12 GiB. The film stays the same, only faster."}),
+                "experts_in_vram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 64.0, "step": 0.5, "advanced": True, "tooltip": "GiB of experts that stay on the card. -1: all that the film leaves free. The film stays the same, only faster."}),
             },
         }
 
@@ -314,8 +314,8 @@ class Magi2SM120Loader:
         bounce_mib: int = 1280,
         ssds: str = "auto",
         experts: str = NVFP4,
-        experts_in_ram: float = 0.0,
-        experts_in_vram: float = 0.0,
+        experts_in_ram: float = -1.0,
+        experts_in_vram: float = -1.0,
     ):
         c_root, d_root = _folders(c_root, d_root, ssds)
         settings = dict(

@@ -15,6 +15,9 @@ import torch
 PAGE, CHUNK, DEPTH = 4096, 8 * 1024 * 1024, 8  # DEPTH reads of CHUNK are open at a time
 GIB = 1024**3
 KEEP_RAM_FREE = 6 * GIB  # below this Windows starts paging
+AUTO = -1.0  # keep as many experts in memory as the film and the PC leave room for
+AUTO_RAM_FREE = 12 * GIB  # pinned memory cannot be paged out, and decoding a film still needs some GiB afterwards
+AUTO_CARD_FREE = 1 * GIB
 
 
 def free_ram() -> int:
@@ -81,14 +84,18 @@ class ExpertStream:
 
     # ------------------------------------------------------------------ units that stay
     def fill(self, spare_vram: int | None = None) -> None:
-        """Reads the units that stay in memory, once. Never more than fits: RAM keeps 6 GiB free, the card what the caller spares."""
+        """Reads the units that stay in memory, once. Never more than fits: RAM keeps 6 GiB free, the card what the caller spares.
+        Automatic takes what is left of both, with more room to spare; without a word from the caller, nothing on the card."""
         if self.filled:
             return
         self.filled = True
         units = [(layer, u) for layer in self.files.layers for u in range(self.files.units) if (layer, u) not in self.in_ram]
         sizes = {u: sum(r.length for r in self.files.reads(*u)) for u in units}
-        vram = int(self.vram_gib * GIB)
-        for u in spread(units, sizes, vram if spare_vram is None else min(vram, spare_vram)):
+        if self.vram_gib < 0:
+            vram = (spare_vram or 0) - AUTO_CARD_FREE
+        else:
+            vram = int(self.vram_gib * GIB) if spare_vram is None else min(int(self.vram_gib * GIB), spare_vram)
+        for u in spread(units, sizes, vram):
             slot = self.slots[self.drive_of(*u)]
             block = torch.empty(sizes[u], dtype=torch.uint8, device=self.device)
             for frm, at, n in read_unit(self.files.reads(*u), slot, 0):
@@ -96,12 +103,13 @@ class ExpertStream:
             self.on_card[u] = block
         if not self.in_ram:
             rest = [u for u in units if u not in self.on_card]
-            ram = min(int(self.ram_gib * GIB), free_ram() - KEEP_RAM_FREE)
+            ram = free_ram() - AUTO_RAM_FREE if self.ram_gib < 0 else min(int(self.ram_gib * GIB), free_ram() - KEEP_RAM_FREE)
             for u in spread(rest, {u: room_for(self.files.reads(*u)) for u in rest}, ram):
                 slot = self.make_slot(room_for(self.files.reads(*u)))
                 self.in_ram[u] = (slot, read_unit(self.files.reads(*u), slot, 0))
         if self.on_card or self.in_ram:
-            print(f"[experts] {len(self.on_card)} units stay on the card, {len(self.in_ram)} in RAM, of {len(self.files.layers) * self.files.units}", flush=True)
+            kept = sum(sum(r.length for r in self.files.reads(*u)) for u in (*self.on_card, *self.in_ram))
+            print(f"[experts] {len(self.on_card)} units stay on the card, {len(self.in_ram)} in RAM, of {len(self.files.layers) * self.files.units}: {kept / GIB:.1f} GiB less to read in every step", flush=True)
 
     # ------------------------------------------------------------------ one step
     def start(self) -> None:
