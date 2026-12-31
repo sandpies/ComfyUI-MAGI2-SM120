@@ -202,6 +202,7 @@ class PackedFiles:
 
     def __init__(self, folder: str, layers=LAYERS):
         self.layers, self.paths, self.head, steps = tuple(layers), {}, {}, set()
+        self.codes = {}  # the code lengths of each head, read once here: asking the card for them made the PC wait in every head
         for layer in self.layers:
             path = os.path.join(folder, f"experts_L{layer:02d}.safetensors")
             if not os.path.exists(path):
@@ -209,7 +210,12 @@ class PackedFiles:
             with open(path, "rb") as f:
                 n = struct.unpack("<Q", f.read(8))[0]
                 raw = f.read(n)
-            h = json.loads(raw)
+                h = json.loads(raw)
+                codes = {}
+                for name, v in h.items():
+                    if name.endswith(".code"):
+                        f.seek(8 + n + v["data_offsets"][0])
+                        codes[name] = f.read(v["data_offsets"][1] - v["data_offsets"][0])
             about = h.pop("__metadata__", {})
             if about.get("format") not in (self.FORMAT, self.BY_USE) or about.get("layer") != str(layer):
                 raise ValueError(f"{os.path.basename(path)} is not a packed expert file of layer {layer}")
@@ -219,6 +225,7 @@ class PackedFiles:
             self.paths[layer] = (path, hashlib.sha256(raw).hexdigest()[:16])
             for head in range(HEADS):
                 self.head[layer, head] = self._places(h, head, 8 + n, path, about["format"] == self.BY_USE)
+                self.codes[layer, head] = {name: codes[f"H{head:02d}.{name}.code"] for name in self.ROWS}
         if len(steps) > 1:
             raise ValueError(f"Expert files of different versions or sizes in {folder}. Run the setup again; it replaces the old ones.")
         self.profile = f"packed_{steps.pop()}".replace(" ", "_").replace(",", "")
@@ -250,7 +257,7 @@ class PackedFiles:
         return self.head[layer, unit][0]
 
     def heads(self, layer: int, unit: int, block) -> list[tuple[int, tuple]]:
-        return [(unit, (self.head[layer, unit][1], block))]
+        return [(unit, (self.head[layer, unit][1], block, self.codes[layer, unit]))]
 
     def layer_bytes(self, layer: int) -> int:
         return sum(self.head[layer, h][2] for h in range(HEADS))

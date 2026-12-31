@@ -312,14 +312,14 @@ class Experts8:
         self.steps = torch.arange(256, device=device, dtype=torch.float32)
         self.one_kind = torch.zeros(EXPERTS, dtype=torch.uint8, device=device)
 
-    def weights(self, fields: dict, block: torch.Tensor) -> list[torch.Tensor]:
+    def weights(self, fields: dict, block: torch.Tensor, codes: dict | None = None) -> list[torch.Tensor]:
         """One head: gate|up and a scale for each row, down and a scale for each row. Still rotated; the inputs are rotated to match."""
         f, out = {name: block[at : at + size].view(_TYPES[kind]).view(shape) for name, (at, size, kind, shape) in fields.items()}, []
         for n, w in self.room.items():
             size, blocks = f[f"{n}.lengths"].to(torch.int64), w.numel() // SPAN
-            code = f[f"{n}.code"].view(-1, 31).tolist()  # one for the whole head, or one for each step size
-            key = b"".join(map(bytes, code))
+            key = codes[n] if codes else bytes(f[f"{n}.code"].flatten().tolist())  # the second way waits for the card
             if key not in self.tables:
+                code = [list(key[i : i + 31]) for i in range(0, len(key), 31)]  # one for the whole head, or one for each step size
                 most = [max(abs(i - 15) for i, bits in enumerate(c) if bits) or 1 for c in code]  # the largest value a code has
                 self.tables[key] = (torch.stack([table(c) for c in code]).to(self.device), torch.tensor(most, device=self.device, dtype=torch.float32))
             tables, most = self.tables[key]
@@ -376,7 +376,7 @@ class Experts8:
         routed = n * ROUTES
         q, q_scale = torch.empty((n, WIDTH), dtype=torch.int8, device=dev), torch.empty(n, dtype=torch.float32, device=dev)
         _run("rotate", (n + 3) // 4, 128, [x.contiguous(), q, q_scale, n])
-        flat, order = ids.flatten().sort(stable=True)
+        flat, order = ids.flatten().to(torch.uint8).sort(stable=True)  # 256 experts: one byte sorts faster
         token = order // ROUTES
         where = torch.empty_like(order, dtype=torch.int32)
         where[order] = torch.arange(routed, device=dev, dtype=torch.int32)
