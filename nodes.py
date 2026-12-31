@@ -1135,12 +1135,15 @@ class Magi2SM120DraftBoard(v3.ComfyNode):
         if finish and lost:
             raise ValueError("This draft was made with another prompt or other settings, so it cannot be finished here. "
                              "Press Run to draw new drafts, or open the workflow it came from.")
-        bar = comfy.utils.ProgressBar(draft_steps * drafts)
+        wanted = list(zip(names, seeds))
+        if finish:  # after a cancelled run some drafts were never drawn: the click did not ask for them
+            wanted = [(name, seed) for name, seed in wanted if name == picked or film.store.has_clip(name)]
+        bar = comfy.utils.ProgressBar(draft_steps * len(wanted))
         shown, chosen = [], None
-        for name, seed in zip(names, seeds):
+        for name, seed in wanted:
             draft = film.draft(seed, bar)
             shown.append({"id": name, "seed": seed, "file": film.clip(draft)})
-            state = {"drafts": shown, "total": drafts, "lost": lost}
+            state = {"drafts": shown, "total": len(wanted), "lost": lost}
             # Only to the tab that asked, and with the workflow's id: node numbers repeat between workflows.
             if PromptServer.instance.client_id:
                 flow = ((cls.hidden.extra_pnginfo or {}).get("workflow") or {}).get("id")
