@@ -9,6 +9,18 @@ Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50
 
 Non-commercial use only, see [License](#license).
 
+## New in this version
+
+- **Small and big made anew** from the original weights: closer to them, same size and speed
+- **Mini experts:** 94 GB to read per step instead of 133 GB, see [Which experts?](#which-experts)
+- **Faster without turbo:** `more_skips` computes 10 of 16 steps
+- **Films up to 30 seconds** in one go
+- **32 GB of RAM** is enough with small
+- **Text encoder in three sizes:** 56, 31 or 18 GB
+- **Enhance** turns a short idea into a full caption with a language model on your own PC
+- **No more typed paths:** every folder is a list of what is on your PC, with a Browse button
+- **Fixed:** strips of broken colour in films with a reference and a LoRA, and a reference picture flashing up as the first frame
+
 ## Speed
 
 5 seconds with sound, seconds per step:
@@ -25,7 +37,7 @@ All steps of a whole film with small, without loading and decoding:
 | `896x512`, 12.5 fps | 4 min 7 s | 1 min 55 s |
 | `1280x720`, 25 fps | 5 min 1 s, with `more_skips` | 4 min 51 s |
 
-Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small helps. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
+Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small and mini help. Mini's own times are not measured yet. In long films the card's own work takes longer than the reading, and mini gains little there. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
 
 ## You need
 
@@ -37,7 +49,7 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 ## Which cards?
 
-| Cards | Small and big | NVFP4 | What we ran |
+| Cards | Mini, small and big | NVFP4 | What we ran |
 | --- | --- | --- | --- |
 | RTX 50 | yes | yes | Whole films on an RTX 5090 |
 | RTX 40 | **yes, new** | no | Single steps on an NVIDIA L4, same chip generation |
@@ -63,23 +75,25 @@ The RTX 30 and 40 series are new here: the tests were single steps on rented Lin
    **On Linux:** run `bash setup_magi2.sh` in the new folder instead. It finds ComfyUI's own Python and asks the same questions; for the folder it wants a full path like `/home/you/magi2_ckpt`. If it finds the wrong Python: `PY=/path/to/python bash setup_magi2.sh`.
 3. Start ComfyUI, open a workflow from the pack's `workflows` folder and queue.
 
-**Updating?** Run `git pull` in the pack folder you have and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
+**Updating?** Run `git pull` in the pack folder you have and restart ComfyUI. The files you have keep working. To get the new small, mini or big, run the setup again.
 
-**Linux is new.** We ran the whole install and whole films in ComfyUI on one rented machine (Ubuntu 22.04, RTX PRO 6000 with 96 GB, 1.5 TB of RAM). Home PCs with Linux and WSL are untested.
+**Linux is new.** We ran the whole install and whole films in ComfyUI on one rented machine (Ubuntu 22.04, RTX PRO 6000 with 96 GB, 1.5 TB of RAM). Home PCs with Linux and WSL are untested. Mini was checked with 2 of its 36 layers on an NVIDIA A40: the same result as on Windows, but no whole film yet.
 
 **Why so many files?** The model is one file per layer, so each step can read just the parts it needs from your SSD. The setup puts them where they belong; there is nothing to sort by hand.
 
 ## Which experts?
 
-Small and big are the Tied Experts. They are on [Hugging Face](https://huggingface.co/sandpies/ComfyUI-MAGI2-Tied-Experts), and the setup downloads the one you choose.
+Mini, small and big are the Tied Experts. They are on [Hugging Face](https://huggingface.co/sandpies/ComfyUI-MAGI2-Tied-Experts), and the setup downloads the one you choose.
 
-| | Small | Big | NVFP4 |
-| --- | --- | --- | --- |
-| Whole install | **218 GB** | 268 GB | 385 GB |
-| Read per step | **133 GB** | 181 GB | 261 GB |
-| Bits per weight | 2.3 | 3.1 | 4.5 |
+| | Mini | Small | Big | NVFP4 |
+| --- | --- | --- | --- | --- |
+| Whole install | 280 GB | **218 GB** | 268 GB | 385 GB |
+| Read per step | **94 GB** | 133 GB | 181 GB | 261 GB |
+| Bits per weight | 1.1 and 2.3 | 2.3 | 3.1 | 4.5 |
 
-**Start with small.** Big stays closer to the original numbers, but its speed has not been measured yet. Small and big are made from the NVFP4 files. The same prompt and seed give a different take with each of them. They can be installed side by side; the **experts** list on the loader switches between them.
+**Start with small.** Take **mini** if your SSD is slow and has room to spare: it reads less but takes *more* space than small. It keeps every expert twice, rough and good. Each step reads the good copy only of the experts that did the most in the step before, and the rough copy of all others. The first step reads every good copy. Mini is new: one 15-second film has been made with it, and it has not been compared side by side with small yet.
+
+**Big** stays closer to the original numbers, but its speed has not been measured yet. All three are now made from the original BF16 weights, no longer from the NVFP4 files, and give more bits to the experts that do more. In our tests on three layers the new small was closer to the original than the old one in every score, at the same size and speed. **You have small or big already?** They keep working. Update the pack and run the setup again to replace them with the new ones. The same prompt and seed give a different take with each of them. They can be installed side by side; the **experts** list on the loader switches between them.
 
 ## Workflows
 
@@ -130,7 +144,7 @@ The writer uses a single directly connected sampler when available and defaults 
 ```text
 magi2_ckpt/
   base/            the FP8 pack and small files (NVFP4: also model-00001 ... model-00037)
-  experts/small/   or experts/big/: experts_L02 ... experts_L37
+  experts/small/   or experts/mini/, experts/big/: experts_L02 ... experts_L37
   text_encoder/    Qwen3.5-27B; text_encoder_fp8/ or text_encoder_4bit/ for the smaller ones
   vae/  turbo_vae/  ear_vae/
   loras/           optional
@@ -157,7 +171,7 @@ The model and everything built on it, this pack included, is under the **MAGI Mo
 ## Credits
 
 - **Sand AI:** MAGI-2
-- **DAGroup-PKU:** the NVFP4 weights that small and big are made from
+- **DAGroup-PKU:** the NVFP4 weights, and the base files next to our experts
 - **FlashInfer** and **SystemPanic:** attention and expert kernels (Apache-2.0), shipped compiled
 - **ELEZIOR:** the publicly described two-stage recipe; our code is our own
 - **Wan-AI** and **earlab:** Wan2.2 VAE and EAR VAE
