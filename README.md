@@ -1,6 +1,6 @@
 # MAGI-2 Tied Experts for ComfyUI
 
-Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50 card**, in native Windows ComfyUI. The model is far too big for any graphics card, so most of it is read from your SSD in every step. This pack makes that part small and fast.
+Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50 card**, in ComfyUI on Windows or Linux. The model is far too big for any graphics card, so most of it is read from your SSD in every step. This pack makes that part small and fast.
 
 - **Tied Experts:** our own packed format for the largest part of the model, 133 GB to read per step instead of 261 GB
 - **Text to video**, or up to 50 pictures, 10 videos and 10 sounds as references
@@ -29,7 +29,7 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 ## You need
 
-- Windows 11 and a recent ComfyUI (tested with Python 3.12 and PyTorch 2.13, CUDA 13.2)
+- Windows 11 or Linux, and a recent ComfyUI (tested with Python 3.12 and PyTorch 2.13 on Windows, Python 3.11 and PyTorch 2.16 on Ubuntu 22.04). Windows 10 is untested
 - An RTX 30, 40 or 50 card with 12 GB or more, see [Which cards?](#which-cards)
 - 64 GB of RAM
 - A fast NVMe SSD with about 218 GB free
@@ -60,9 +60,14 @@ The RTX 30 and 40 series are new here: the tests were single steps on rented Lin
    git clone https://github.com/sandpies/ComfyUI-MAGI2-Tied-Experts
    ```
 2. Close ComfyUI and double-click **`setup_magi2.bat`** in the new folder. It asks which experts and which folder, then downloads everything. You can stop it and run it again; it goes on where it was.
+   **On Linux:** start `./setup_magi2.sh` instead. It finds ComfyUI's own Python and asks the same questions; for the folder it wants a full path like `/home/you/magi2_ckpt`. If it finds the wrong Python: `PY=/path/to/python ./setup_magi2.sh`.
 3. Start ComfyUI, open a workflow from the pack's `workflows` folder and queue.
 
 **Updating?** Run `git pull` in the pack folder you have and restart ComfyUI. Your NVFP4 files keep working. To get small, run the setup again.
+
+**Linux is new.** We ran the whole install and whole films in ComfyUI on one rented machine (Ubuntu 22.04, RTX PRO 6000 with 96 GB, 1.5 TB of RAM). Home PCs with Linux, WSL and AMD cards are untested.
+
+**Why so many files?** The model is one file per layer, so each step can read just the parts it needs from your SSD. The setup puts them where they belong; there is nothing to sort by hand.
 
 ## Which experts?
 
