@@ -19,6 +19,7 @@ KEEP_RAM_FREE = 6 * GIB  # below this Windows starts paging
 AUTO = -1.0  # keep as many experts in memory as the film and the PC leave room for
 AUTO_RAM_FREE = 12 * GIB  # pinned memory cannot be paged out, and decoding a film still needs some GiB afterwards
 AUTO_CARD_FREE = 4 * GIB  # Windows takes about 3 GiB of its promise back once the card fills up
+AUTO_CARD_SHARE = 8  # and at least one part in 8 stays free: on a 96 GB card 10 GiB were lost between the blocks
 
 
 def free_ram() -> int:
@@ -81,6 +82,7 @@ class ExpertStream:
             ev.record(torch.cuda.current_stream(device))
         self.in_ram: dict = {}
         self.on_card: dict = {}
+        self.most_on_card = 1 << 62  # bytes; less after the card ran out of memory once
         self.filled = False
         self._reset()
 
@@ -98,9 +100,10 @@ class ExpertStream:
         units = [(layer, u) for layer in self.files.layers for u in range(self.files.units) if (layer, u) not in self.in_ram]
         sizes = {u: max(r.at + r.length for r in self.files.reads(*u)) for u in units}  # fields may lie apart in the block
         if self.vram_gib < 0:
-            vram = (spare_vram or 0) - AUTO_CARD_FREE
+            vram = (spare_vram or 0) - max(AUTO_CARD_FREE, (spare_vram or 0) // AUTO_CARD_SHARE)
         else:
             vram = int(self.vram_gib * GIB) if spare_vram is None else min(int(self.vram_gib * GIB), spare_vram)
+        vram = min(vram, self.most_on_card)
         for u in spread(units, sizes, vram):
             slot = self.slots[self.drive_of(*u)]
             block = torch.empty(sizes[u], dtype=torch.uint8, device=self.device)
@@ -192,6 +195,13 @@ class ExpertStream:
             r.submit(lambda: None).result()  # one worker per drive: this runs after everything already queued
         self.copies.synchronize()
         self.coming.clear()
+
+    def keep_fewer(self) -> bool:
+        """After the card ran out of memory: from now on half as much stays there. False when nothing was kept."""
+        kept = sum(block.numel() for block in self.on_card.values())
+        self.most_on_card = kept // 2
+        self.forget()
+        return kept > 0
 
     def forget(self) -> None:
         """Gives the card its room back (another film size, or decoding). The next fill reads those units again."""

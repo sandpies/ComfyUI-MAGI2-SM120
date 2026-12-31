@@ -779,12 +779,23 @@ class StreamingMagi2Win:
         return self.forward(*args, **kwargs)
 
     def forward(self, x, text, coords, modality, time_features, valid):
-        self.experts.stream.forget_times()
-        try:
-            out = self._step(x, text, coords, modality, time_features, valid)
-        except BaseException:
-            self._settle()
-            raise
+        while True:
+            self.experts.stream.forget_times()
+            try:
+                out = self._step(x, text, coords, modality, time_features, valid)
+            except torch.OutOfMemoryError:
+                self._settle()
+                if not self.experts.stream.keep_fewer():
+                    raise
+            except BaseException:
+                self._settle()
+                raise
+            else:
+                break
+            # Out here the error no longer holds on to the step's tensors.
+            print("[experts] The card ran out of memory with experts kept on it. Half of them go back to the SSD and the step starts again.", flush=True)
+            self.invalidate_vram_cache()
+            torch.cuda.empty_cache()
         self._drive_report()
         return out
 
