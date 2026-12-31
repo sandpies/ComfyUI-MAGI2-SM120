@@ -538,7 +538,7 @@ function foldAdvanced(node) {
         const open = Boolean(node.properties.show_advanced);
         for (const w of fields) w.hidden = !open;
         node.magi2DrawPaths?.(false);
-        button.label = open ? "Hide advanced settings" : `Show ${fields.length + paths.length} advanced settings`;
+        button.label = !fields.length && window.LiteGraph?.vueNodesMode ? (open ? "Hide own folders" : "Own folders") : open ? "Hide advanced settings" : `Show ${fields.length + paths.length} advanced settings`;
     };
     const configured = node.onConfigure;
     node.onConfigure = function (...args) { const r = configured?.apply(this, args); apply(); return r; };

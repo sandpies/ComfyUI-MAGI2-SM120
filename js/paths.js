@@ -81,7 +81,7 @@ function pathLists(node) {
     const mine = Object.entries(PATHS).filter(([n]) => field(node, n));
     if (!mine.length) return;
     const root = el("div", "m2p"), rows = {};
-    let known = {}, asked = 0, shown = 0;
+    let known = {}, asked = 0, shown = -1;
     root.addEventListener("pointerdown", (e) => e.stopPropagation());
     const modelFolder = () => value(node, "c_root") || value((node.graph?._nodes || node.graph?.nodes || []).find((n) => n.comfyClass === "Magi2SM120Loader") || {}, "c_root");
     const short = (p, all) => { const s = p.split(/[\\/]/), n = s.pop(); return FOLDER_KINDS.includes(all.kind) || !n ? p : n; };
@@ -106,6 +106,7 @@ function pathLists(node) {
         const before = node.computeSize()[1];
         shown = count;
         panel.hidden = !count;
+        root.style.display = count ? "" : "none";
         panel.options = { ...panel.options, hidden: !count };
         if (fit) node.setSize([node.size[0], Math.max(node.computeSize()[1], node.size[1] + node.computeSize()[1] - before)]);
         node.graph?.setDirtyCanvas(true, true);
@@ -138,7 +139,7 @@ function pathLists(node) {
         rows[name] = el("div", "m2p-row", { title: field(node, name).tooltip || field(node, name).options?.tooltip || "" }, el("b", "", { textContent: how.label }), pick);
         root.append(rows[name]);
     }
-    const tall = () => shown * ROW + 2 + EDGE;
+    const tall = () => (shown > 0 ? shown * ROW + 2 + EDGE : 0);
     const panel = node.addDOMWidget("paths", "MAGI2_PATHS", root, { serialize: false, getValue: () => "", setValue: () => {}, getMinHeight: tall, getMaxHeight: tall });
     panel.serialize = false;
     node.magi2DrawPaths = draw;
