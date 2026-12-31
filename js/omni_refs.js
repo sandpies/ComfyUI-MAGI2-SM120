@@ -335,7 +335,7 @@ function makeBoard(node, inputName, inputData) {
         const apply = el("button", "main", { textContent: "Use prompt" });
         const area = el("textarea", "", { value: text, spellcheck: false, ariaLabel: "Suggested prompt" });
         const title = formatting ? "Formatted prompt" : `Suggested prompt · ${snapshot.seconds}s · ${snapshot.aspect_ratio}${writer ? ` · by ${writer.model}` : ""}`;
-        const note = el("span", "", { textContent: "The # headings are MAGI-2's own caption layout: leave them in. Change any words you like." + (refs.length ? " What each reference is gets added by itself." : "") });
+        const note = el("span", "", { textContent: (refs.length ? "" : "The # headings are MAGI-2's own caption layout: leave them in. ") + "Change any words you like." + (refs.length ? " What each reference is gets added by itself." : "") });
         if (!formatting && snapshot.literal !== undefined && snapshot.literal !== snapshot.seconds) {
             note.textContent = `Your brief requests ${snapshot.seconds}s. The sampler is set to ${snapshot.literal}s and will stay unchanged.`;
         }

@@ -6,6 +6,7 @@ import functools
 import gc
 import importlib.metadata
 import io
+import math
 import os
 import sys
 import tempfile
@@ -61,6 +62,32 @@ def _build_refs(cond: dict, dev: torch.device) -> References:
         audios=[t.to(dev) for t in cond.get("ref_audios", [])],
         audio_parents=list(cond.get("audio_parents", [])),
     )
+
+
+def _other_shape(picture: np.ndarray) -> np.ndarray:
+    """The prepared picture [1, H, W, 3] whole on a black canvas of another shape: a square, or 4:3 if it was one already."""
+    h, w = picture.shape[1:3]
+    canvas = np.zeros((1024, 1024, 3) if h != w else (896, 1200, 3), dtype=np.uint8)
+    H, W = canvas.shape[:2]
+    scale = min(H / h, W / w)
+    fh, fw = (min(full, round(side * scale / 16) * 16) for side, full in ((h, H), (w, W)))
+    fw -= (W - fw) % 32 and 16  # black bars in whole 16 px cells, like Sand AI's own
+    fh -= (H - fh) % 32 and 16
+    top, left = (H - fh) // 2, (W - fw) // 2
+    canvas[top:top + fh, left:left + fw] = np.asarray(Image.fromarray(picture[0]).resize((fw, fh), Image.Resampling.LANCZOS))
+    return canvas[None]
+
+
+def _not_a_first_frame(cond: dict, h: int, w: int) -> dict:
+    """A reference picture with the shape of the film comes out as its first frame: such a picture goes in on the other canvas."""
+    other = cond.get("ref_images_other")
+    if not other:
+        return cond
+    same = [abs(math.log(t.shape[-1] / t.shape[-2]) - math.log(w / h)) < 0.15 for t in cond["ref_images"]]
+    if any(same):
+        print(f"[magi2-node] {sum(same)} reference picture(s) with the shape of the film: put on another canvas, so that none becomes the first frame", flush=True)
+    return {**cond, "ref_images": [o if s else t for t, o, s in zip(cond["ref_images"], other, same)]}
+
 
 # Keep the base weights intact across LoRA changes.
 _ENGINE_CACHE: dict[str, object] = {"engine": None, "lora_sig": None, "cfg": None}
@@ -429,7 +456,8 @@ def _encode_groups(
         prompt,
         all_paths,
         tokenizer_rev=f"transformers-{importlib.metadata.version('transformers')}",
-        extra_opts={**({"slots": omni_refs.slot_layout(groups)} if groups else {}), **({"text_encoder": packing} if packing else {})},
+        extra_opts={**({"slots": omni_refs.slot_layout(groups)} if groups else {}), **({"text_encoder": packing} if packing else {}),
+                    **({"canvases": 2} if images else {})},
     )
     cache_file = os.path.join(cache_dir, f"cond_{key_info['key']}.pt")
     if os.path.isfile(cache_file):
@@ -474,6 +502,7 @@ def _encode_groups(
     torch.cuda.empty_cache()
 
     ref_lats: list[torch.Tensor] = []
+    ref_other: list[torch.Tensor] = []
     ref_vid_lats: list[torch.Tensor] = []
     if images or videos:
         torch._dynamo.config.disable = True
@@ -481,7 +510,9 @@ def _encode_groups(
         vae = get_vae2_2(vae_file, dev, weight_dtype=torch.float32)
         with torch.no_grad():
             for p in images:
-                ref_lats.append(vae.encode(_vae_input(prepare_reference_image(p), dev))[0].cpu())
+                picture = prepare_reference_image(p)
+                ref_lats.append(vae.encode(_vae_input(picture, dev))[0].cpu())
+                ref_other.append(vae.encode(_vae_input(_other_shape(picture), dev))[0].cpu())
             for p in videos:
                 ref_vid_lats.append(vae.encode(_vae_input(prepare_reference_video(p), dev))[0].cpu())
         del vae
@@ -503,6 +534,7 @@ def _encode_groups(
     cond = {
         "text": feat,
         "ref_images": ref_lats,
+        "ref_images_other": ref_other,
         "ref_videos": ref_vid_lats,
         "ref_audios": ref_aud_lats,
         "audio_parents": parents,
@@ -841,6 +873,7 @@ class _Film:
         self.w, self.h = SIZES[resolution][aspect_ratio]
         self.T, self.A = latent_lengths(seconds, fps, 4)
         self.H, self.W = self.h // 16, self.w // 16
+        cond = self.cond = _not_a_first_frame(cond, self.H, self.W)
         short = gwin.long_film.too_big(self.T * self.H * self.W + self.A, psutil.virtual_memory().total)
         if short:  # full size: better a sentence now than running out of memory in step 1
             raise ValueError(f"{seconds:g} s at {fps:g} fps in {resolution} needs {short}. Use 12.5 fps, a smaller resolution or a shorter film.")

@@ -392,6 +392,43 @@ def _quotes(text):
     return [q.strip() for q in re.findall(r'["\u201c\u201d]([^"\u201c\u201d\n]{2,})["\u201c\u201d]', text) if q.strip()]
 
 
+def _plain_layout(caption):
+    """The same caption for a prompt with references. SandAI never uses the # layout with them (pipeline.py: enhance only without
+    reference groups). With a picture, that layout means "this is the first frame", and the reference shows up as one."""
+    scene, out = caption["global_layer"], []
+    people = {p["subject_id"]: p for p in scene["alive_subjects_static"]}
+    name = lambda i: people[i]["description"] or people[i]["visual_attributes"]["appearance_details"] if i in people else i
+    seconds = lambda stamps: "\u2013".join(f"{int(m) * 60 + float(s):.1f}" for m, s in (t.split(":") for t in stamps.split("-"))) + "s"
+
+    def sentences(*parts):
+        parts = [p[0].upper() + p[1:] if not re.match(r"ref_\d", p) else p for p in (str(x).strip() for x in parts) if p]
+        return " ".join(p if p[-1] in ".!?\u3002\u2026" else p + "." for p in parts)
+
+    def section(title, *blocks):
+        blocks = [b for b in blocks if b]
+        out.extend([title + "\n\n" + "\n\n".join(blocks)] if blocks else [])
+
+    look = scene["aesthetics"]
+    section("CINEMATOGRAPHY", sentences(f"{scene['video_metadata']['duration']:g}-second film", scene["camera_cinematography"]["overall_camera_style"],
+                                        look["style"], look["color_scheme"], scene["lighting_baseline"]["conditions"]))
+    section("SCENE", sentences(scene["description"], scene["environment_baseline"]["background_setting"], look["mood_atmosphere"]),
+            *(sentences(": ".join(x for x in (p["description"], p["visual_attributes"]["appearance_details"]) if x) + (f", {p['position']}" if p["position"] else ""))
+              for p in people.values()))
+    beats = []
+    for part in caption["dynamic_layer"]["timeline_segments"]:
+        info, audio = part["segment_basic_info"], part.get("audio", {})
+        lines = [f"{seconds(x['timestamp'])}: {name(x['speaker'])} says" + (f", {x['delivery'].rstrip('.')}" if x["delivery"] else "") + f': "{x["text"]}"'
+                 for x in audio.get("dialogue_lines", [])]
+        beats.append("\n".join(x for x in (
+            seconds(info["timestamp_range"]),
+            sentences(info["segment_description"], *(f"{name(a['subject_id'])}: {'; '.join(v.rstrip('.') for v in a['action'].values() if v)}" for a in part["alive_subjects"])),
+            sentences(info["camera_delta"]["composition"], info["camera_delta"]["camera_movement"]["type"], info["active_background"]),
+            *lines, sentences(*("Sound: " + e["sound_description"] for e in audio.get("special_audio_events", [])))) if x))
+    section("PERFORMANCE", *beats)
+    section("SOUND", sentences(scene["audio_baseline"]["ambience"]))
+    return "\n\n".join(out)
+
+
 async def suggest(data, make_room=lambda: None):
     """The prompt to look at, and a word about it if there is one. make_room is called before the writer loads."""
     try:
@@ -418,7 +455,8 @@ async def suggest(data, make_room=lambda: None):
         slots = {f"ref_{i}": {k: r[k] for k in ("kind", "role", "note", "sound")} for i, r in enumerate(refs, 1)}
         context = {"brief": _mentions(text, refs), "seconds": seconds, "aspect_ratio": aspect, "references": slots}
         draft = await _write(context, make_room)
-        result = _mentions(render_markdown(_caption(draft, seconds, aspect)), refs)
+        caption = _caption(draft, seconds, aspect)
+        result = _mentions(_plain_layout(caption) if refs else render_markdown(caption), refs)
         # "ref_1 is ..." is how the board introduces a reference: anywhere else it would swallow the board's own line.
         result = re.sub(r"\b(ref_\d+) (is|are)\b", r"\1 now \2", result)
         missed = sorted(set(slots) - set(re.findall(r"\bref_\d+\b", result)))
