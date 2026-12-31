@@ -87,32 +87,20 @@ OUTPUTS = {
 }
 
 
-def _with_tips(original):
-    def input_types(cls):
-        spec = original.__func__(cls)
-        for section in ("required", "optional"):
-            for name, field in spec.get(section, {}).items():
-                options = dict(field[1]) if len(field) > 1 else {}
-                if name in FIELDS:
-                    options["tooltip"] = FIELDS[name]
-                spec[section][name] = (field[0], options)
-        return spec
-
-    return classmethod(input_types)
+def apply(schema):
+    """Puts the texts on a node: its own, one on every setting, one on every output."""
+    schema.description = NODES.get(schema.node_id, "")
+    for field in schema.inputs:
+        field.tooltip = FIELDS.get(field.id, field.tooltip)
+    for out in schema.outputs:
+        out.tooltip = OUTPUTS.get(out.display_name, "")
+    return schema
 
 
-def apply(classes: dict) -> None:
-    for key, cls in classes.items():
-        cls.INPUT_TYPES = _with_tips(cls.__dict__["INPUT_TYPES"])
-        cls.DESCRIPTION = NODES.get(key, "")
-        cls.OUTPUT_TOOLTIPS = tuple(OUTPUTS.get(name, "") for name in cls.RETURN_NAMES)
-
-
-def missing(classes: dict) -> list[str]:
+def missing(nodes: list) -> list[str]:
     out = []
-    for key, cls in classes.items():
-        spec = cls.INPUT_TYPES()
-        out += [f"{key}.{n}" for s in ("required", "optional") for n, f in spec.get(s, {}).items() if not f[1].get("tooltip")]
-        out += [f"{key} -> {n}" for n, tip in zip(cls.RETURN_NAMES, cls.OUTPUT_TOOLTIPS) if not tip]
-        out += [] if cls.DESCRIPTION else [key]
+    for schema in (n.define_schema() for n in nodes):
+        out += [f"{schema.node_id}.{f.id}" for f in schema.inputs if not f.tooltip]
+        out += [f"{schema.node_id} -> {o.display_name}" for o in schema.outputs if not o.tooltip]
+        out += [] if schema.description else [schema.node_id]
     return out

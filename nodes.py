@@ -1,6 +1,7 @@
 """ComfyUI node wrappers around the Windows MAGI-2 engine."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import gc
@@ -27,10 +28,11 @@ import comfy.model_management
 import comfy.utils
 import folder_paths
 from aiohttp import web
+from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, omni_refs, scribe, tooltips
+from . import drafts, omni_refs, pick_paths, scribe, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -272,33 +274,36 @@ def _lora_files() -> dict[str, str]:
     return found
 
 
-class Magi2SM120LoraLoader:
+ENGINE, COND, DRAFT = v3.Custom("MAGI2_ENGINE"), v3.Custom("MAGI2_COND"), v3.Custom("MAGI2_DRAFT")
+
+
+class Magi2SM120LoraLoader(v3.ComfyNode):
     """Puts a MAGI-2 LoRA on the engine, unmerged (safe on FP8). Sits between the loader and a sampler."""
 
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_ENGINE",)
-    RETURN_NAMES = ("engine",)
-    FUNCTION = "apply"
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120LoraLoader",
+            display_name="MAGI-2 LoRA",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                ENGINE.Input("engine"),
+                v3.Combo.Input("lora", options=list(_lora_files()) or ["put LoRAs in models/loras"]),
+                v3.Float.Input("strength", default=1.0, min=-2.0, max=2.0, step=0.05),
+            ],
+            outputs=[ENGINE.Output("engine", display_name="engine")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "engine": ("MAGI2_ENGINE",),
-                "lora": (list(_lora_files()) or ["put LoRAs in models/loras"],),
-                "strength": ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05}),
-            }
-        }
-
-    def apply(self, engine, lora: str, strength: float):
+    def execute(cls, engine, lora: str, strength: float):
         if engine.lora:
             raise ValueError("One LoRA at a time: clear lora_path in the loader, or use a single LoRA node.")
         path = _lora_files().get(lora)
         if path is None:
             raise ValueError(f"LoRA not found: {lora}")
         if abs(strength) < 1e-6:
-            return (engine,)
-        return (EngineHandle(engine.settings, (path, round(float(strength), 4))),)
+            return v3.NodeOutput(engine)
+        return v3.NodeOutput(EngineHandle(engine.settings, (path, round(float(strength), 4))))
 
 
 NVFP4 = "NVFP4"
@@ -335,40 +340,37 @@ def _expert_folder(c_root: str, choice: str) -> str:
     return folder
 
 
-class Magi2SM120Loader:
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_ENGINE",)
-    RETURN_NAMES = ("engine",)
-    FUNCTION = "load"
+class Magi2SM120Loader(v3.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120Loader",
+            display_name="MAGI-2 Loader",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                v3.String.Input("c_root", default=""),
+                v3.String.Input("d_root", default=""),
+                v3.Float.Input("keep_frac", default=0.15, min=0.05, max=1.0, step=0.01),
+                v3.Int.Input("dense_first_n", default=2, min=0, max=16),
+                v3.Int.Input("chunk", default=16384, min=2048, max=65536, step=2048, advanced=True),
+                v3.Int.Input("moe_chunk", default=32768, min=4096, max=65536, step=4096, advanced=True),
+                v3.String.Input("drives", default="", advanced=True, optional=True),
+                v3.Combo.Input("non_exp_fp8", options=["auto", "on", "off"], default="auto", optional=True),
+                v3.String.Input("lora_path", default="", advanced=True, optional=True),
+                v3.Float.Input("lora_strength", default=1.0, min=-2.0, max=2.0, step=0.05, advanced=True, optional=True),
+                v3.Float.Input("first_step_keep", default=0.25, min=0.0, max=1.0, step=0.05, optional=True),
+                v3.Float.Input("vram_cache_gib", default=3.0, min=0.0, max=12.0, step=0.5, advanced=True, optional=True),
+                v3.Int.Input("bounce_mib", default=1280, min=0, max=2048, step=128, advanced=True, optional=True),
+                v3.Combo.Input("ssds", options=list(model_check.SSDS), default="auto", optional=True),
+                v3.Combo.Input("experts", options=_expert_choices(), default=_expert_default(), tooltip="Which expert weights to use. The setup puts the packed ones in experts, next to the base folder: they are smaller, so every step is faster. MAGI-MQ goes in mmq, each quant in its own folder.", optional=True),
+                v3.Float.Input("experts_in_ram", default=-1.0, min=-1.0, max=256.0, step=1.0, advanced=True, tooltip="GiB of experts that stay in RAM and are not read from the SSD again. -1: what is free, minus 12 GiB. The film stays the same, only faster.", optional=True),
+                v3.Float.Input("experts_in_vram", default=-1.0, min=-1.0, max=64.0, step=0.5, advanced=True, tooltip="GiB of experts that stay on the card. -1: all that the film leaves free. The film stays the same, only faster.", optional=True),
+            ],
+            outputs=[ENGINE.Output("engine", display_name="engine")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "c_root": ("STRING", {"default": ""}),
-                "d_root": ("STRING", {"default": ""}),
-                "keep_frac": ("FLOAT", {"default": 0.15, "min": 0.05, "max": 1.0, "step": 0.01}),
-                "dense_first_n": ("INT", {"default": 2, "min": 0, "max": 16}),
-                "chunk": ("INT", {"default": 16384, "min": 2048, "max": 65536, "step": 2048, "advanced": True}),
-                "moe_chunk": ("INT", {"default": 32768, "min": 4096, "max": 65536, "step": 4096, "advanced": True}),
-            },
-            "optional": {
-                "drives": ("STRING", {"default": "", "advanced": True}),
-                "non_exp_fp8": (["auto", "on", "off"], {"default": "auto"}),
-                "lora_path": ("STRING", {"default": "", "advanced": True}),
-                "lora_strength": ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05, "advanced": True}),
-                "first_step_keep": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05}),
-                "vram_cache_gib": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 12.0, "step": 0.5, "advanced": True}),
-                "bounce_mib": ("INT", {"default": 1280, "min": 0, "max": 2048, "step": 128, "advanced": True}),
-                "ssds": (list(model_check.SSDS), {"default": "auto"}),
-                "experts": (_expert_choices(), {"default": _expert_default(), "tooltip": "Which expert weights to use. The setup puts the packed ones in experts, next to the base folder: they are smaller, so every step is faster. MAGI-MQ goes in mmq, each quant in its own folder."}),
-                "experts_in_ram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 256.0, "step": 1.0, "advanced": True, "tooltip": "GiB of experts that stay in RAM and are not read from the SSD again. -1: what is free, minus 12 GiB. The film stays the same, only faster."}),
-                "experts_in_vram": ("FLOAT", {"default": -1.0, "min": -1.0, "max": 64.0, "step": 0.5, "advanced": True, "tooltip": "GiB of experts that stay on the card. -1: all that the film leaves free. The film stays the same, only faster."}),
-            },
-        }
-
-    @classmethod
-    def VALIDATE_INPUTS(cls, c_root="", d_root="", drives="", ssds="auto", experts=NVFP4, non_exp_fp8="auto"):
+    def validate_inputs(cls, c_root="", d_root="", drives="", ssds="auto", experts=NVFP4, non_exp_fp8="auto"):
         wrong = _check_model(c_root, d_root, drives, ssds, experts)["error"]
         if not wrong and non_exp_fp8 == "off" and not os.path.isfile(os.path.join(_folders(c_root, d_root, ssds)[0], "base", "model-00001-of-00037.safetensors")):
             wrong = "FP8 is off, but the full file model-00001 is not here. Set FP8 to auto."
@@ -380,8 +382,9 @@ class Magi2SM120Loader:
             return f"experts {experts}: {e}"
         return True
 
-    def load(
-        self,
+    @classmethod
+    def execute(
+        cls,
         c_root: str,
         d_root: str,
         keep_frac: float,
@@ -408,31 +411,26 @@ class Magi2SM120Loader:
             experts_in_ram=experts_in_ram, experts_in_vram=experts_in_vram,
         )  # fmt: skip
         lora = (lora_path.strip(), round(float(lora_strength), 4)) if lora_path.strip() else None
-        return (EngineHandle(settings, lora),)
+        return v3.NodeOutput(EngineHandle(settings, lora))
 
 
-class Magi2SM120LoadCond:
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_COND",)
-    RETURN_NAMES = ("cond",)
-    FUNCTION = "load_cond"
+class Magi2SM120LoadCond(v3.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120LoadCond",
+            display_name="MAGI-2 Load Cached Cond",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                v3.String.Input("cache_path", default=""),
+            ],
+            outputs=[COND.Output("cond", display_name="cond")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "cache_path": (
-                    "STRING",
-                    {
-                        "default": ""
-                    },
-                ),
-            }
-        }
-
-    def load_cond(self, cache_path: str):
+    def execute(cls, cache_path: str):
         cond = torch.load(cache_path, map_location="cpu")
-        return (cond,)
+        return v3.NodeOutput(cond)
 
 
 TEXT_ENCODERS = ["auto", *text_stream.FOLDERS]
@@ -549,36 +547,34 @@ def _encode_groups(
     return cond
 
 
-class Magi2SM120EncodeCond:
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_COND",)
-    RETURN_NAMES = ("cond",)
-    FUNCTION = "encode"
+class Magi2SM120EncodeCond(v3.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120EncodeCond",
+            display_name="MAGI-2 Encode Prompt/Ref (wired)",
+            category="MAGI-2 Tied Experts",
+            hidden=[v3.Hidden.prompt],
+            inputs=[
+                v3.String.Input("prompt", multiline=True, default=""),
+                v3.String.Input("text_encoder_dir", default=""),
+                v3.String.Input("wan_vae_path", default=""),
+                v3.String.Input("cache_dir", default=""),
+                v3.Image.Input("ref_image_1", optional=True),
+                v3.Image.Input("ref_image_2", optional=True),
+                v3.Image.Input("ref_image_3", optional=True),
+                v3.Image.Input("ref_image_4", optional=True),
+                v3.String.Input("ref_video_1", default="", optional=True),
+                v3.String.Input("ref_audio_1", default="", optional=True),
+                v3.String.Input("extra_refs_json", multiline=True, default="", optional=True),
+                v3.Combo.Input("text_encoder", options=TEXT_ENCODERS, default="auto", optional=True),
+            ],
+            outputs=[COND.Output("cond", display_name="cond")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "prompt": ("STRING", {"multiline": True, "default": ""}),
-                "text_encoder_dir": ("STRING", {"default": ""}),
-                "wan_vae_path": ("STRING", {"default": ""}),
-                "cache_dir": ("STRING", {"default": ""}),
-            },
-            "optional": {
-                "ref_image_1": ("IMAGE",),
-                "ref_image_2": ("IMAGE",),
-                "ref_image_3": ("IMAGE",),
-                "ref_image_4": ("IMAGE",),
-                "ref_video_1": ("STRING", {"default": ""}),
-                "ref_audio_1": ("STRING", {"default": ""}),
-                "extra_refs_json": ("STRING", {"multiline": True, "default": ""}),
-                "text_encoder": (TEXT_ENCODERS, {"default": "auto"}),
-            },
-            "hidden": {"graph": "PROMPT"},
-        }
-
-    def encode(
-        self,
+    def execute(
+        cls,
         prompt: str,
         text_encoder_dir: str,
         wan_vae_path: str,
@@ -591,7 +587,6 @@ class Magi2SM120EncodeCond:
         ref_audio_1: str = "",
         extra_refs_json: str = "",
         text_encoder: str = "auto",
-        graph=None,
     ):
         groups: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="magi2_refs_") as tmp:
@@ -618,33 +613,32 @@ class Magi2SM120EncodeCond:
             if extra_refs_json.strip():
                 groups.extend(parse_groups(extra_refs_json))
 
-            return (_encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph), text_encoder),)
+            return v3.NodeOutput(_encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder))
 
 
-class Magi2SM120OmniEncode:
+class Magi2SM120OmniEncode(v3.ComfyNode):
     """Prompt and references in one node: drop files on the board, slot numbers and reference lines are written for you."""
 
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_COND", "STRING")
-    RETURN_NAMES = ("cond", "full_prompt")
-    FUNCTION = "encode"
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120OmniEncode",
+            display_name="MAGI-2 Omni Prompt + References",
+            category="MAGI-2 Tied Experts",
+            hidden=[v3.Hidden.prompt],
+            inputs=[
+                v3.Custom("MAGI2_REFBOARD").Input("refs", extra_dict={"default": "[]", "roles": {k: list(v) for k, v in omni_refs.ROLES.items()}, "limits": omni_refs.LIMITS}),
+                v3.String.Input("prompt", multiline=True, default=""),
+                v3.String.Input("text_encoder_dir", default="", advanced=True),
+                v3.String.Input("wan_vae_path", default="", advanced=True),
+                v3.String.Input("cache_dir", default="", advanced=True),
+                v3.Combo.Input("text_encoder", options=TEXT_ENCODERS, default="auto", optional=True),
+            ],
+            outputs=[COND.Output("cond", display_name="cond"), v3.String.Output("full_prompt", display_name="full_prompt")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "refs": ("MAGI2_REFBOARD", {"default": "[]", "roles": {k: list(v) for k, v in omni_refs.ROLES.items()}, "limits": omni_refs.LIMITS}),
-                "prompt": ("STRING", {"multiline": True, "default": ""}),
-                "text_encoder_dir": ("STRING", {"default": "", "advanced": True}),
-                "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
-                "cache_dir": ("STRING", {"default": "", "advanced": True}),
-            },
-            "optional": {"text_encoder": (TEXT_ENCODERS, {"default": "auto"})},
-            "hidden": {"graph": "PROMPT"},
-        }
-
-    @classmethod
-    def VALIDATE_INPUTS(cls, refs="[]", prompt=""):
+    def validate_inputs(cls, refs="[]", prompt=""):
         try:
             board = omni_refs.parse_board(refs)
             parse_groups(omni_refs.to_groups(board, folder_paths.get_input_directory()))
@@ -656,17 +650,18 @@ class Magi2SM120OmniEncode:
         return True
 
     @classmethod
-    def IS_CHANGED(cls, refs="[]", **_):
+    def fingerprint_inputs(cls, refs="[]", **_):
         root = folder_paths.get_input_directory()
         paths = [omni_refs.resolve(r["file"], root) for r in omni_refs.parse_board(refs)]
         return str([(p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths if os.path.isfile(p)])
 
-    def encode(self, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto", graph=None):
+    @classmethod
+    def execute(cls, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto"):
         board = omni_refs.parse_board(refs)
         groups = omni_refs.to_groups(board, folder_paths.get_input_directory())
         full = omni_refs.compose(prompt, board)
         print(f"[magi2-node] Omni prompt with {len(board)} reference(s):\n{full}", flush=True)
-        return (_encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph), text_encoder), full)
+        return v3.NodeOutput(_encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder), full)
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/check")
@@ -685,6 +680,24 @@ async def _encoders_route(request):
         size = sum(e.stat().st_size for e in os.scandir(folder) if e.name.endswith(".safetensors")) if missing == 0 else 0
         found.append({"id": name, "state": "ok" if missing == 0 else "missing" if missing < 0 else "incomplete", "gb": round(size / 1e9)})
     return web.json_response({"found": found, "auto": next((e["id"] for e in found if e["state"] == "ok"), "")})
+
+
+@PromptServer.instance.routes.post("/magi2_sm120/paths")
+async def _paths_route(request):
+    data = await request.json()
+    root, loras = _folders(str(data.get("c_root") or ""))[0], _lora_files()
+    return web.json_response({k: await asyncio.to_thread(pick_paths.found, k, root, loras) for k in data.get("kinds", []) if k in pick_paths.FOLDERS or k in pick_paths.ENDS})
+
+
+@PromptServer.instance.routes.post("/magi2_sm120/browse")
+async def _browse_route(request):
+    """Folder names of this PC: only for a browser on this PC."""
+    if request.remote not in ("127.0.0.1", "::1"):
+        return web.json_response({"error": "Browse works in a browser on the PC that runs ComfyUI."}, status=403)
+    data = await request.json()
+    if request.content_type != "application/json" or data.get("kind") not in (*pick_paths.FOLDERS, *pick_paths.ENDS):
+        return web.json_response({"error": "Unknown kind of path."}, status=400)
+    return web.json_response(await asyncio.to_thread(pick_paths.look, data.get("path"), data["kind"]))
 
 
 def _room_for_the_writer():
@@ -751,38 +764,36 @@ def _refiner_ready(engine, resolution: str, fps: float) -> None:
         raise ValueError("The Refiner needs these files, which are not there yet:\n" + "\n".join(lost))
 
 
-class Magi2SM120Sampler:
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
-    RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
-    FUNCTION = "sample"
+class Magi2SM120Sampler(v3.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120Sampler",
+            display_name="MAGI-2 Sampler",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                ENGINE.Input("engine"),
+                COND.Input("cond"),
+                v3.Combo.Input("resolution", options=["720p", "540p"], default="720p"),
+                v3.Combo.Input("aspect_ratio", options=["16:9", "9:16", "4:3", "3:4", "1:1"], default="16:9"),
+                v3.Float.Input("seconds", default=5.0, min=2.0, max=30.0, step=0.5),
+                v3.Float.Input("fps", default=25.0, min=12.5, max=25.0, step=12.5),
+                v3.Int.Input("steps", default=16, min=2, max=32),
+                v3.Int.Input("seed", default=42, min=0, max=2**31 - 1),
+                v3.Float.Input("fbc_v_thresh", default=0.065, min=0.0, max=0.5, step=0.005),
+                v3.Float.Input("fbc_a_thresh", default=0.115, min=0.0, max=0.5, step=0.005),
+                v3.Int.Input("fbc_max_consec", default=1, min=0, max=4),
+                v3.String.Input("out_mp4", default="", advanced=True, optional=True),
+                v3.Combo.Input("decoder", options=[wan_decode.TURBO, wan_decode.WAN], default=wan_decode.TURBO, optional=True),
+                v3.Combo.Input("refiner", options=[REFINER_OFF, REFINER_CLEAN, REFINER_ON], default=REFINER_OFF, optional=True),
+                v3.Boolean.Input("more_skips", default=True, tooltip="Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide.", optional=True),
+            ],
+            outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "engine": ("MAGI2_ENGINE",),
-                "cond": ("MAGI2_COND",),
-                "resolution": (["720p", "540p"], {"default": "720p"}),
-                "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 30.0, "step": 0.5}),
-                "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
-                "steps": ("INT", {"default": 16, "min": 2, "max": 32}),
-                "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
-                "fbc_v_thresh": ("FLOAT", {"default": 0.065, "min": 0.0, "max": 0.5, "step": 0.005}),
-                "fbc_a_thresh": ("FLOAT", {"default": 0.115, "min": 0.0, "max": 0.5, "step": 0.005}),
-                "fbc_max_consec": ("INT", {"default": 1, "min": 0, "max": 4}),
-            },
-            "optional": {
-                "out_mp4": ("STRING", {"default": "", "advanced": True}),
-                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
-                "refiner": ([REFINER_OFF, REFINER_CLEAN, REFINER_ON], {"default": REFINER_OFF}),
-                "more_skips": ("BOOLEAN", {"default": True, "tooltip": "Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide."}),
-            },
-        }
-
-    def sample(
-        self,
+    def execute(
+        cls,
         engine,
         cond: dict,
         resolution: str,
@@ -831,21 +842,25 @@ class Magi2SM120Sampler:
 # Two stages: a small draft (movement and sound), then a full-size redraw. Each part is kept on disk.
 # ---------------------------------------------------------------------------
 
-_SHAPE_INPUTS = {
-    "resolution": (["720p", "540p"], {"default": "720p"}),
-    "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 30.0, "step": 0.5}),
-    "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
-    "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24}),
-    "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05}),
-}
-_FINISH_INPUTS = {
-    "full_steps": ("INT", {"default": 4, "min": 1, "max": 12}),
-    "start_t": ("FLOAT", {"default": 0.92, "min": 0.5, "max": 1.0, "step": 0.02, "advanced": True}),
-    "full_shift": ("FLOAT", {"default": 1.8, "min": 0.5, "max": 5.0, "step": 0.1, "advanced": True}),
-    "hold": ("STRING", {"default": "1,1,1,0.6", "advanced": True}),
-    "hold_sigma": ("FLOAT", {"default": 2.0, "min": 0.5, "max": 6.0, "step": 0.25, "advanced": True}),
-}
+def _shape_inputs() -> list:
+    return [
+        v3.Combo.Input("resolution", options=["720p", "540p"], default="720p"),
+        v3.Combo.Input("aspect_ratio", options=["16:9", "9:16", "4:3", "3:4", "1:1"], default="16:9"),
+        v3.Float.Input("seconds", default=5.0, min=2.0, max=30.0, step=0.5),
+        v3.Float.Input("fps", default=25.0, min=12.5, max=25.0, step=12.5),
+        v3.Int.Input("draft_steps", default=8, min=2, max=24),
+        v3.Float.Input("draft_scale", default=0.6, min=0.4, max=0.85, step=0.05),
+    ]
+
+
+def _finish_inputs() -> list:
+    return [
+        v3.Int.Input("full_steps", default=4, min=1, max=12),
+        v3.Float.Input("start_t", default=0.92, min=0.5, max=1.0, step=0.02, advanced=True),
+        v3.Float.Input("full_shift", default=1.8, min=0.5, max=5.0, step=0.1, advanced=True),
+        v3.String.Input("hold", default="1,1,1,0.6", advanced=True),
+        v3.Float.Input("hold_sigma", default=2.0, min=0.5, max=6.0, step=0.25, advanced=True),
+    ]
 
 
 def _store() -> drafts.Store:
@@ -1043,7 +1058,7 @@ class _Film:
 
         return self.result(video, draft["audio"], out_mp4, decoder)
 
-    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO) -> tuple:
+    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO) -> v3.NodeOutput:
         """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4."""
         gwin_paths(self.handle.settings)
         images = self.frames(video, decoder)
@@ -1051,67 +1066,65 @@ class _Film:
         mp4_out = out_mp4.strip()
         if mp4_out:
             self.write_clip(mp4_out, images, wav, sr)
-        return (images, {"waveform": wav.unsqueeze(0), "sample_rate": sr}, float(self.fps), mp4_out)
+        return v3.NodeOutput(images, {"waveform": wav.unsqueeze(0), "sample_rate": sr}, float(self.fps), mp4_out)
 
 
-class Magi2SM120TwoStageSampler:
+class Magi2SM120TwoStageSampler(v3.ComfyNode):
     """Two-stage pixel-enlarge sampler (8 small draft + 4 full 720p steps; ~2x fewer full steps)."""
 
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
-    RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
-    FUNCTION = "sample"
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120TwoStageSampler",
+            display_name="MAGI-2 Two-Stage Sampler",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                ENGINE.Input("engine"),
+                COND.Input("cond"),
+                *_shape_inputs(),
+                *_finish_inputs(),
+                v3.Int.Input("seed", default=42, min=0, max=2**31 - 1),
+                v3.String.Input("wan_vae_path", default="", advanced=True, optional=True),
+                v3.String.Input("out_mp4", default="", advanced=True, optional=True),
+                v3.Combo.Input("decoder", options=[wan_decode.TURBO, wan_decode.WAN], default=wan_decode.TURBO, optional=True),
+            ],
+            outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "engine": ("MAGI2_ENGINE",),
-                "cond": ("MAGI2_COND",),
-                **_SHAPE_INPUTS,
-                **_FINISH_INPUTS,
-                "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
-            },
-            "optional": {
-                "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
-                "out_mp4": ("STRING", {"default": "", "advanced": True}),
-                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
-            },
-        }
-
-    def sample(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, full_steps, start_t,
+    def execute(cls, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, full_steps, start_t,
                full_shift, hold, hold_sigma, seed, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):  # fmt: skip
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
         bar = comfy.utils.ProgressBar(draft_steps + full_steps)
         return film.finish(film.draft(seed, bar), bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4, decoder)
 
 
-class Magi2SM120DraftBoard:
+class Magi2SM120DraftBoard(v3.ComfyNode):
     """Draws several small drafts and waits: only the one you pick goes on to full size."""
 
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("MAGI2_DRAFT",)
-    RETURN_NAMES = ("draft",)
-    FUNCTION = "draw"
-    OUTPUT_NODE = True
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120DraftBoard",
+            display_name="MAGI-2 Drafts",
+            category="MAGI-2 Tied Experts",
+            is_output_node=True,
+            hidden=[v3.Hidden.unique_id, v3.Hidden.extra_pnginfo],
+            inputs=[
+                ENGINE.Input("engine"),
+                COND.Input("cond"),
+                *_shape_inputs(),
+                v3.Int.Input("drafts", default=2, min=1, max=8),
+                # Not called "seed": ComfyUI would change that after every run, and the picked draft would be gone.
+                v3.Int.Input("first_seed", default=42, min=0, max=2**31 - 9),
+                v3.Custom("MAGI2_DRAFTBOARD").Input("picked", extra_dict={"default": ""}),
+            ],
+            outputs=[DRAFT.Output("draft", display_name="draft")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "engine": ("MAGI2_ENGINE",),
-                "cond": ("MAGI2_COND",),
-                **_SHAPE_INPUTS,
-                "drafts": ("INT", {"default": 2, "min": 1, "max": 8}),
-                # Not called "seed": ComfyUI would change that after every run, and the picked draft would be gone.
-                "first_seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 9}),
-                "picked": ("MAGI2_DRAFTBOARD", {"default": ""}),
-            },
-            "hidden": {"node_id": "UNIQUE_ID", "png": "EXTRA_PNGINFO"},
-        }
-
-    def draw(self, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, drafts, first_seed,
-             picked="", node_id=None, png=None):  # fmt: skip
+    def execute(cls, engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale, drafts, first_seed,
+             picked=""):  # fmt: skip
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, draft_steps, draft_scale)
         seeds = list(range(first_seed, first_seed + drafts))
         names = [film.name(s) for s in seeds]
@@ -1130,61 +1143,57 @@ class Magi2SM120DraftBoard:
             state = {"drafts": shown, "total": drafts, "lost": lost}
             # Only to the tab that asked, and with the workflow's id: node numbers repeat between workflows.
             if PromptServer.instance.client_id:
-                flow = ((png or {}).get("workflow") or {}).get("id")
-                PromptServer.instance.send_sync("magi2_drafts", {"node": node_id, "workflow": flow, **state}, PromptServer.instance.client_id)
+                flow = ((cls.hidden.extra_pnginfo or {}).get("workflow") or {}).get("id")
+                PromptServer.instance.send_sync("magi2_drafts", {"node": cls.hidden.unique_id, "workflow": flow, **state}, PromptServer.instance.client_id)
             if name == picked:
                 chosen = draft
         _free_gpu()
         result = {"film": film, "draft": chosen} if chosen else ExecutionBlocker(None)
-        return {"ui": {"magi2_drafts": [state]}, "result": (result,)}
+        return v3.NodeOutput(result, ui={"magi2_drafts": [state]})
 
 
-class Magi2SM120FinishDraft:
+class Magi2SM120FinishDraft(v3.ComfyNode):
     """Redraws the picked draft at full size. The sound comes from the draft."""
 
-    CATEGORY = "MAGI-2 Tied Experts"
-    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT", "STRING")
-    RETURN_NAMES = ("images", "audio", "fps", "mp4_path")
-    FUNCTION = "finish"
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120FinishDraft",
+            display_name="MAGI-2 Finish Draft",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                DRAFT.Input("draft"),
+                *_finish_inputs(),
+                v3.String.Input("wan_vae_path", default="", advanced=True, optional=True),
+                v3.String.Input("out_mp4", default="", advanced=True, optional=True),
+                v3.Combo.Input("decoder", options=[wan_decode.TURBO, wan_decode.WAN], default=wan_decode.TURBO, optional=True),
+            ],
+            outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
+        ))
 
     @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {"draft": ("MAGI2_DRAFT",), **_FINISH_INPUTS},
-            "optional": {
-                "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
-                "out_mp4": ("STRING", {"default": "", "advanced": True}),
-                "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
-            },
-        }
-
-    def finish(self, draft, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):
+    def execute(cls, draft, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path="", out_mp4="", decoder=wan_decode.TURBO):
         bar = comfy.utils.ProgressBar(full_steps)
         return draft["film"].finish(draft["draft"], bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4, decoder)
 
 
-NODE_CLASS_MAPPINGS = {
-    "Magi2SM120Loader": Magi2SM120Loader,
-    "Magi2SM120LoraLoader": Magi2SM120LoraLoader,
-    "Magi2SM120LoadCond": Magi2SM120LoadCond,
-    "Magi2SM120OmniEncode": Magi2SM120OmniEncode,
-    "Magi2SM120EncodeCond": Magi2SM120EncodeCond,
-    "Magi2SM120Sampler": Magi2SM120Sampler,
-    "Magi2SM120TwoStageSampler": Magi2SM120TwoStageSampler,
-    "Magi2SM120DraftBoard": Magi2SM120DraftBoard,
-    "Magi2SM120FinishDraft": Magi2SM120FinishDraft,
-}
+class Magi2TiedExperts(ComfyExtension):
+    async def get_node_list(self) -> list[type[v3.ComfyNode]]:
+        return NODES
 
-tooltips.apply(NODE_CLASS_MAPPINGS)
 
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "Magi2SM120Loader": "MAGI-2 Loader",
-    "Magi2SM120LoraLoader": "MAGI-2 LoRA",
-    "Magi2SM120LoadCond": "MAGI-2 Load Cached Cond",
-    "Magi2SM120OmniEncode": "MAGI-2 Omni Prompt + References",
-    "Magi2SM120EncodeCond": "MAGI-2 Encode Prompt/Ref (wired)",
-    "Magi2SM120Sampler": "MAGI-2 Sampler",
-    "Magi2SM120TwoStageSampler": "MAGI-2 Two-Stage Sampler",
-    "Magi2SM120DraftBoard": "MAGI-2 Drafts",
-    "Magi2SM120FinishDraft": "MAGI-2 Finish Draft",
-}
+NODES = [
+    Magi2SM120Loader,
+    Magi2SM120LoraLoader,
+    Magi2SM120LoadCond,
+    Magi2SM120OmniEncode,
+    Magi2SM120EncodeCond,
+    Magi2SM120Sampler,
+    Magi2SM120TwoStageSampler,
+    Magi2SM120DraftBoard,
+    Magi2SM120FinishDraft,
+]
+
+
+async def comfy_entrypoint() -> Magi2TiedExperts:
+    return Magi2TiedExperts()

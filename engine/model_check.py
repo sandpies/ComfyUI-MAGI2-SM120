@@ -86,7 +86,7 @@ def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", ot
     if not experts and not str(drives or "").strip():
         if ssds == "2 SSDs" and len(bases) == 1:
             typed = second and os.path.normcase(second) != os.path.normcase(first)
-            add("Second SSD", "missing", f"no base folder in {second}" if typed else "type its folder above, or choose 1 SSD")
+            add("Second SSD", "missing", f"no base folder in {second}" if typed else "pick its folder in the list, or choose 1 SSD")
         elif found < 37 and ssds == "1 SSD":
             both = drive_list(first, other)
             if len(both) > 1 and all(any(shard(b, n) for b in both) for n in LAYERS):

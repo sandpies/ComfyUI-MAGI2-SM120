@@ -1,6 +1,7 @@
 // Reference board for "MAGI-2 Omni Prompt + References": drop files in, they become ref_1, ref_2, ...
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { PATHS, pathLists } from "./paths.js";
 
 const TILE_W = 148, TILE_H = 196, GAP = 8, HEAD = 34, WRITER_H = 30, EMPTY_H = 150, MAX_ROWS = 3;
 const EDGE = 20; // the classic canvas keeps 10 px free above and below a widget
@@ -501,24 +502,13 @@ function modelStatus(node) {
         } catch { got = null; }
         if (mine !== turn) return;
         if (!got) { box.replaceChildren(line("!", "bad", "Restart ComfyUI to finish the update of this pack")); return; }
-        const rows = [line("▸", "folder", `${ask.c_root.trim() ? "" : "Automatic: "}${got.folder}`)];
-        if (got.second) rows.push(line("▸", "folder", `Second: ${got.second}`));
+        const rows = got.second ? [line("▸", "folder", `Second SSD: ${got.second}`)] : [];
         for (const p of got.parts) rows.push(line({ ok: "✓", missing: "✕", optional: "–" }[p.state], p.state, `${p.name}: ${p.text}`));
         if (!got.ok) rows.push(line("→", "bad", got.hint || "Run setup_magi2.bat in the pack folder: it downloads what is missing and sets the folders"));
         box.replaceChildren(...rows);
         box.dataset.ok = String(got.ok);
     }
-    const soon = () => { fold(); clearTimeout(timer); timer = setTimeout(look, 250); };
-    // With one SSD there is no second folder to ask for.
-    const fold = () => {
-        const second = named("d_root"), hide = named("ssds")?.value === "1 SSD";
-        if (!second || Boolean(second.hidden) === hide) return;
-        const before = node.computeSize()[1];
-        second.hidden = hide;
-        second.options = { ...second.options, hidden: hide };
-        node.setSize([node.size[0], node.size[1] + node.computeSize()[1] - before]);
-        node.graph?.setDirtyCanvas(true, true);
-    };
+    const soon = () => { clearTimeout(timer); timer = setTimeout(look, 250); };
     for (const n of ["c_root", "d_root", "drives", "ssds", "experts"]) {
         const w = named(n), before = w?.callback;
         if (w) w.callback = function (...a) { const r = before?.apply(this, a); soon(); return r; };
@@ -533,8 +523,9 @@ function modelStatus(node) {
 
 // The new node style folds "advanced" fields away by itself; the classic canvas shows them all, so fold them here.
 function foldAdvanced(node) {
-    const fields = (node.widgets || []).filter((w) => w.options?.advanced);
-    if (!fields.length || window.LiteGraph?.vueNodesMode) return;
+    const all = (node.widgets || []).filter((w) => w.options?.advanced), fields = window.LiteGraph?.vueNodesMode ? [] : all.filter((w) => !(w.name in PATHS));
+    const paths = all.filter((w) => w.name in PATHS);
+    if (!fields.length && !paths.length) return;
     const button = node.addWidget("button", "advanced", null, () => {
         node.properties.show_advanced = !node.properties.show_advanced;
         const before = node.computeSize()[1];
@@ -546,7 +537,8 @@ function foldAdvanced(node) {
     const apply = () => {
         const open = Boolean(node.properties.show_advanced);
         for (const w of fields) w.hidden = !open;
-        button.label = open ? "Hide advanced settings" : `Show ${fields.length} advanced settings`;
+        node.magi2DrawPaths?.();
+        button.label = open ? "Hide advanced settings" : `Show ${fields.length + paths.length} advanced settings`;
     };
     const configured = node.onConfigure;
     node.onConfigure = function (...args) { const r = configured?.apply(this, args); apply(); return r; };
@@ -557,6 +549,6 @@ function foldAdvanced(node) {
 app.registerExtension({
     name: "MAGI2.SM120.OmniRefs",
     init() { document.head.append(el("style", "", { textContent: CSS })); },
-    nodeCreated(node) { if (String(node.comfyClass || "").startsWith("Magi2SM120")) { if (node.comfyClass === "Magi2SM120Loader") modelStatus(node); foldAdvanced(node); } },
+    nodeCreated(node) { if (String(node.comfyClass || "").startsWith("Magi2SM120")) { pathLists(node); if (node.comfyClass === "Magi2SM120Loader") modelStatus(node); foldAdvanced(node); } },
     getCustomWidgets() { return { MAGI2_REFBOARD: makeBoard }; },
 });
