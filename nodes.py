@@ -605,7 +605,7 @@ class Magi2SM120OmniEncode:
                 "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
                 "cache_dir": ("STRING", {"default": "", "advanced": True}),
             },
-            "optional": {"text_encoder": (TEXT_ENCODERS, {"default": "auto", "advanced": True})},
+            "optional": {"text_encoder": (TEXT_ENCODERS, {"default": "auto"})},
             "hidden": {"graph": "PROMPT"},
         }
 

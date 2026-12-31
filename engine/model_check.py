@@ -93,7 +93,7 @@ def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", ot
                 hint = f"The other files are in {other}: choose 2 SSDs"
     here = [name for name, folder in FOLDERS.items() if files_missing(os.path.join(first, folder)) == 0]
     left = files_missing(os.path.join(first, "text_encoder"))
-    add("Text encoder", "ok" if here else "missing", f"found: {', '.join(here)}" if here else "not found" if left < 0 else f"{left} files missing")
+    add("Text encoder", "ok" if here else "missing", f"found: {', '.join(here)}. In use on auto: {here[0]}. Pick another one in text_encoder on the prompt node." if len(here) > 1 else f"found: {here[0]}" if here else "not found" if left < 0 else f"{left} files missing")
     picture = has("vae", "Wan2.2_VAE.pth") and has("turbo_vae", "config.json") and has("turbo_vae", "model.safetensors")
     add("Picture decoders", "ok" if picture else "missing", "found" if picture else "not found")
     sound = has("ear_vae", "pretrained_weight", "ear_vae_44k.pyt") and has("base", "audio_latent_stats.safetensors")
