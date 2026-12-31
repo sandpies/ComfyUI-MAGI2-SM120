@@ -67,8 +67,47 @@ def units_ahead(files, drives: int, free: int | None = None) -> int:
     return max(2, min(8, int((free - KEEP_RAM_FREE) // (unit * drives))))
 
 
+class MemoryPlan:
+    """Budget dense storage, DMA, expert read-ahead and optional resident units together."""
+    def __init__(self, bounce_mib):
+        self.available = free_ram() - (max(0, bounce_mib) << 20)
+        self.stream_dense = False
+
+    def use_slab(self, payload):
+        # Leave space for the experts' read queue even on an otherwise empty 32 GB PC.
+        self.stream_dense = self.available < payload + KEEP_RAM_FREE + 2 * GIB
+        return not self.stream_dense
+
+    def reserve(self, dense_bytes):
+        self.available -= dense_bytes
+
+    def ahead(self, files, drives):
+        if not self.stream_dense:
+            return units_ahead(files, drives)
+        return units_ahead(files, drives, self.available)
+
+    @staticmethod
+    def dense_card(requested, spare):
+        return min(int(requested * GIB), spare)
+
+    @staticmethod
+    def expert_card(requested, spare):
+        # The caller subtracts only the dense tensors that actually fit.
+        if requested < 0:
+            return (spare or 0) - max(AUTO_CARD_FREE, (spare or 0) // AUTO_CARD_SHARE)
+        return int(requested * GIB) if spare is None else min(int(requested * GIB), spare)
+
+    def cache_bytes(self, requested, queue_bytes):
+        free = free_ram()
+        if self.stream_dense:
+            # VirtualAlloc pages may not have been touched yet.
+            free = min(free, self.available - queue_bytes)
+        return free - AUTO_RAM_FREE if requested < 0 else min(int(requested * GIB), free - KEEP_RAM_FREE)
+
+
 class ExpertStream:
-    def __init__(self, files, drive_of, drives: int, make_slot, device="cuda", ahead: int = 8, ram_gib: float = 0.0, vram_gib: float = 0.0):
+    def __init__(self, files, drive_of, drives: int, make_slot, device="cuda", ahead: int = 8, ram_gib: float = 0.0, vram_gib: float = 0.0, plan=None):
+        self.plan = plan or MemoryPlan(0)
         self.files, self.drive_of, self.device, self.make_slot = files, drive_of, device, make_slot
         self.ahead = max(2, int(ahead))
         self.ram_gib, self.vram_gib = float(ram_gib), float(vram_gib)
@@ -99,11 +138,7 @@ class ExpertStream:
         self.filled = True
         units = [(layer, u) for layer in self.files.layers for u in range(self.files.units) if (layer, u) not in self.in_ram]
         sizes = {u: max(r.at + r.length for r in self.files.reads(*u)) for u in units}  # fields may lie apart in the block
-        if self.vram_gib < 0:
-            vram = (spare_vram or 0) - max(AUTO_CARD_FREE, (spare_vram or 0) // AUTO_CARD_SHARE)
-        else:
-            vram = int(self.vram_gib * GIB) if spare_vram is None else min(int(self.vram_gib * GIB), spare_vram)
-        vram = min(vram, self.most_on_card)
+        vram = min(self.plan.expert_card(self.vram_gib, spare_vram), self.most_on_card)
         for u in spread(units, sizes, vram):
             slot = self.slots[self.drive_of(*u)]
             block = torch.empty(sizes[u], dtype=torch.uint8, device=self.device)
@@ -112,7 +147,7 @@ class ExpertStream:
             self.on_card[u] = block
         if not self.in_ram:
             rest = [u for u in units if u not in self.on_card]
-            ram = free_ram() - AUTO_RAM_FREE if self.ram_gib < 0 else min(int(self.ram_gib * GIB), free_ram() - KEEP_RAM_FREE)
+            ram = self.plan.cache_bytes(self.ram_gib, len(self.slots) * self.ahead * self.region)
             for u in spread(rest, {u: room_for(self.files.reads(*u)) for u in rest}, ram):
                 slot = self.make_slot(room_for(self.files.reads(*u)))
                 self.in_ram[u] = (slot, read_unit(self.files.reads(*u), slot, 0))

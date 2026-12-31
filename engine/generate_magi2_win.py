@@ -45,7 +45,8 @@ from safetensors import safe_open
 import any_attention
 import flash_kernels
 from expert_files import MmqFiles, Nvfp4Files, PackedFiles
-from expert_stream import ExpertStream, units_ahead
+from expert_stream import ExpertStream, MemoryPlan
+from dense_stream import DenseStream
 from experts import Experts, identity
 import win_vram
 import fp8_dense
@@ -447,16 +448,14 @@ def load_non_exp_single_slab(shard_path: str, pin: bool = False):
     return slab, tensors
 
 
-def load_non_exp_fp8_single_slab(dir_path: str, pin: bool = False):
-    """Load packed tensorwise FP8 non_exp (~22.6 GiB) into 1 contiguous slab via OVERLAPPED I/O."""
+def load_non_exp_fp8_single_slab(dir_path: str, pin: bool = False, plan=None):
+    """Use the contiguous FP8 slab when it fits, otherwise read one layer ahead."""
     t0 = time.perf_counter()
     meta_path = os.path.join(dir_path, "non_exp_fp8.json")
     bin_path = os.path.join(dir_path, "non_exp_fp8.bin")
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
     payload_len = int(meta["payload_len"])
-    slab = PinnedWinSlot(payload_len, pin=pin)
-    wio.read_unbuffered_overlapped(bin_path, 0, payload_len, slab.buf.ptr, chunk_bytes=8 * 1024 * 1024, qd=8)
     dtype_map = {
         "BF16": torch.bfloat16,
         "F16": torch.float16,
@@ -466,16 +465,26 @@ def load_non_exp_fp8_single_slab(dir_path: str, pin: bool = False):
         "U8": torch.uint8,
         "F8_E4M3": torch.float8_e4m3fn,
     }
+    scales = {
+        k: torch.tensor(v, dtype=torch.float32, device="cuda")
+        for k, v in meta["scales"].items()
+    }
+    if plan is not None and not plan.use_slab(payload_len):
+        entries = meta["entries"]
+        for info in entries.values():
+            info["type"] = dtype_map[info["dtype"]]
+        stream = DenseStream(bin_path, entries, PinnedWinSlot)
+        plan.reserve(stream.reserved)
+        print(f"[stream] Low RAM: reading FP8 layers from SSD, {stream.reserved/1024**3:.2f} GiB reserved", flush=True)
+        return stream, entries, scales
+    slab = PinnedWinSlot(payload_len, pin=pin)
+    wio.read_unbuffered_overlapped(bin_path, 0, payload_len, slab.buf.ptr, chunk_bytes=8 * 1024 * 1024, qd=8)
     tensors = {}
     for k, info in meta["entries"].items():
         s_off = int(info["offset"])
         nb = int(info["nbytes"])
         dt = dtype_map[info["dtype"]]
         tensors[k] = slab.raw_t[s_off : s_off + nb].view(dt).view(tuple(info["shape"]))
-    scales = {
-        k: torch.tensor(v, dtype=torch.float32, device="cuda")
-        for k, v in meta["scales"].items()
-    }
     print(
         f"[stream] Loaded {len(tensors)} FP8/mixed non-expert tensors ({payload_len/1024**3:.2f} GiB, "
         f"{meta['n_fp8']} FP8) in 1 contiguous slab in {time.perf_counter()-t0:.1f}s!",
@@ -570,15 +579,16 @@ def experts_identity(folder: str, roots: list[str]) -> dict:
     return identity(expert_files(folder) if folder.strip() else Nvfp4Files(fields))
 
 
-def open_experts(folder: str, device, ram_gib: float = 0.0, vram_gib: float = 0.0):
+def open_experts(folder: str, device, ram_gib: float = 0.0, vram_gib: float = 0.0, plan=None):
+    plan = plan or MemoryPlan(0)
     files = expert_files(folder)
     if files.codec == "nvfp4":
         drives, drive_of = DRIVE_ROOTS, lambda layer, unit: _drive_of(layer)  # looked up anew: layers may change drives
     else:
         drives = sorted({os.path.splitdrive(files.reads(layer, 0)[0].path)[0] for layer in files.layers})
         drive_of = lambda layer, unit: drives.index(os.path.splitdrive(files.reads(layer, unit)[0].path)[0])  # noqa: E731
-    ahead = units_ahead(files, len(drives))
-    stream = ExpertStream(files, drive_of, len(drives), PinnedWinSlot, device, ahead, ram_gib, vram_gib)
+    ahead = plan.ahead(files, len(drives))
+    stream = ExpertStream(files, drive_of, len(drives), PinnedWinSlot, device, ahead, ram_gib, vram_gib, plan)
     size = sum(files.layer_bytes(layer) for layer in files.layers) / 1024**3
     print(f"[experts] {files.profile}, {files.codec}: {size:.0f} GiB in {len(files.layers)} layers, {ahead} units read ahead per drive", flush=True)
     return Experts(files, stream, _swiglu7_bf16, device), drives
@@ -634,12 +644,19 @@ class StreamingMagi2Win:
         fp8_meta = os.path.join(C_BASE, "non_exp_fp8.json")
         fp8_bin = os.path.join(C_BASE, "non_exp_fp8.bin")
         want_fp8 = (use_fp8_dense == "on") or (use_fp8_dense == "auto" and os.path.isfile(fp8_meta) and os.path.isfile(fp8_bin))
+        plan = MemoryPlan(self.bounce_mib)
         if want_fp8:
-            self.non_exp_slab, self.non_exp, self.fp8_scales = load_non_exp_fp8_single_slab(C_BASE, pin=False)
+            self.non_exp_slab, self.non_exp, self.fp8_scales = load_non_exp_fp8_single_slab(C_BASE, pin=False, plan=plan)
         else:
             self.non_exp_slab, self.non_exp = load_non_exp_single_slab(os.path.join(C_BASE, "model-00001-of-00037.safetensors"), pin=False)
         self.is_fp8 = bool(self.fp8_scales)
-        self.experts, self.expert_drives = open_experts(expert_folder, device, expert_ram_gib, expert_vram_gib)
+        self.experts, self.expert_drives = open_experts(expert_folder, device, expert_ram_gib, expert_vram_gib, plan)
+        self.dense = self.non_exp_slab if plan.stream_dense else None
+        if self.dense:
+            drive = os.path.splitdrive(os.path.abspath(C_BASE))[0].lower()
+            index = next((i for i, root in enumerate(self.expert_drives)
+                          if os.path.splitdrive(root)[0].lower() == drive), 0)
+            self.dense_reader = self.experts.stream.readers[index]
         self.bounce_slot = None
         if self.bounce_mib > 0:
             bs = PinnedWinSlot(self.bounce_mib * 1024 * 1024, pin=True)
@@ -675,9 +692,9 @@ class StreamingMagi2Win:
     def _populate_vram_cache(self):
         if self._vram_cache_built:
             return
-        self._vram_cache_built = True
-        budget = min(int(self.vram_cache_gib * 1024**3), self._spare)
-        if budget <= 0:
+        budget = self.experts.stream.plan.dense_card(self.vram_cache_gib, self._spare)
+        if budget <= 0 and not self.dense:
+            self._vram_cache_built = True
             return
         t0 = time.perf_counter()
         used = 0
@@ -696,12 +713,15 @@ class StreamingMagi2Win:
             return (5, int(k.split(".")[2]))
         for k in sorted(self.non_exp.keys(), key=_prio):
             src = self.non_exp[k]
-            nb = src.numel() * src.element_size()
+            nb = src["nbytes"] if self.dense else src.numel() * src.element_size()
             if used + nb > budget:
                 continue
-            self.vram_cache[k] = src.to(self.device, non_blocking=False)
+            self.vram_cache[k] = self.dense.cache(k, self.device) if self.dense else src.to(self.device, non_blocking=False)
             used += nb
+        if self.dense:
+            self.dense.configure(self.vram_cache)
         torch.cuda.synchronize()
+        self._vram_cache_built = True
         print(f"[stream] Pinned {len(self.vram_cache)} non_exp tensors ({used/1024**3:.2f} GiB) in VRAM in {time.perf_counter()-t0:.2f}s", flush=True)
 
     def close(self):
@@ -736,7 +756,7 @@ class StreamingMagi2Win:
         cached = self.vram_cache.get(name)
         if cached is not None:
             return cached.to(dtype) if (dtype is not None and cached.dtype != dtype) else cached
-        src = self.non_exp[name]
+        src = self.dense.get(name) if self.dense else self.non_exp[name]
         bs = self.bounce_slot
         nbytes = src.numel() * src.element_size()
         self._ne_bytes += nbytes
@@ -783,6 +803,8 @@ class StreamingMagi2Win:
             self.experts.stream.forget_times()
             try:
                 out = self._step(x, text, coords, modality, time_features, valid)
+                if self.dense:
+                    self.dense.settle()
             except torch.OutOfMemoryError:
                 self._settle()
                 if not self.experts.stream.keep_fewer():
@@ -802,6 +824,10 @@ class StreamingMagi2Win:
     def _settle(self):
         """A step broke off half way: let every read and copy under way end before a buffer is used again."""
         self.experts.stream.settle()
+        if self.dense:
+            with contextlib.suppress(Exception):
+                self.dense.settle()
+            self._vram_cache_built = False
         for stream in (self.ne_stream, torch.cuda.current_stream(self.device)):
             with contextlib.suppress(Exception):  # the first error is the one to show
                 stream.synchronize()
@@ -849,6 +875,8 @@ class StreamingMagi2Win:
         room, area_a, area_b, area_c = self._big_blocks(x.shape[0])
         if not self._vram_cache_built:
             self._populate_vram_cache()
+        if self.dense:
+            self.dense.start(self.dense_reader)
         self._ne_events = []
         self._ne_bytes = 0
         attn_events, moe_events = [], []
@@ -929,6 +957,8 @@ class StreamingMagi2Win:
                 self.consec_skips = 0
                 self._start_experts()
 
+            if self.dense:
+                self.dense.advance(li)
             nm = 3 if li in MM_LAYERS else 1
             lsz = sizes_pad if nm == 3 else None
             p = f"block.layers.{li}"
