@@ -31,7 +31,7 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 - Windows 11 or Linux, and a recent ComfyUI (tested with Python 3.12 and PyTorch 2.13 on Windows, Python 3.11 and PyTorch 2.16 on Ubuntu 22.04). Windows 10 is untested
 - An RTX 30, 40 or 50 card with 12 GB or more, see [Which cards?](#which-cards)
-- 64 GB of RAM
+- 64 GB of RAM, or 32 GB with small. We tested 32 GB by locking RAM on a bigger PC until 24 GB was free: 5 seconds at `1280x720` and 25 fps went through, with 10 GB to spare
 - A fast NVMe SSD with about 218 GB free
 - [Git](https://git-scm.com)
 

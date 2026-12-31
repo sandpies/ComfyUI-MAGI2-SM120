@@ -104,7 +104,7 @@ def show_pc(drives: list[dict]) -> None:
         ram.value = magi2_linuxio.total_ram() // 1024
     if ram.value or ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(ram)):
         gb = ram.value / 1024**2
-        print(f"  RAM: {gb:.0f} GB" + ("" if gb >= (63 if WINDOWS else 60) else "\n    ! 64 GB is the smallest amount that works."))
+        print(f"  RAM: {gb:.0f} GB" + ("" if gb >= (63 if WINDOWS else 60) else "\n    With 32 GB, take small and keep other programs closed." if gb >= 30 else "\n    ! 32 GB is the smallest amount we tested."))
     print(f"  Python: {sys.version.split()[0]} ({sys.executable})")
     print("  Drives:")
     for d in drives:
