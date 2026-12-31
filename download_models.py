@@ -18,11 +18,16 @@ import pack_paths
 BASE_REPO = "DAGroup-PKU/RBA-MAGI-2-NVFP4"
 SECOND_DRIVE_LAYERS = {3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 32, 35}
 META = ["audio_latent_stats.safetensors", "config.json", "configs.json", "configs/magi2.json", "model.safetensors.index.json", "quant_config.json", "model-00001-of-00037.safetensors"]
-EXTRAS = ("text_encoder", "vae", "turbo_vae", "ear_vae", "loras")
+EXTRAS = ("text_encoder", "text_encoder_fp8", "text_encoder_4bit", "vae", "turbo_vae", "ear_vae", "loras")
 ONE, FIRST, SECOND = 385, 270, 120  # GB, with the 24 GB FP8 pack
 MAIN = "model-00001-of-00037.safetensors"  # everything but the experts, 37 GB. With packed experts only the FP8 pack made from it stays.
 PACKED_REPO = "sandpies/ComfyUI-MAGI2-Tied-Experts"
 PACKED = {"small": ("tied_experts/small", 218), "big": ("tied_experts/big", 268)}  # name in <folder>/experts -> (folder in the repo, GB for everything)
+
+
+# --text-encoder -> (folder, repo, its weights if they are one file, GB less than the original)
+ENCODERS = {"original": ("text_encoder", "Qwen/Qwen3.5-27B", "", 0), "fp8": ("text_encoder_fp8", "Qwen/Qwen3.5-27B-FP8", "", 25),
+            "4bit": ("text_encoder_4bit", "Alissonerdx/MAGI-2-ComfyUI", "qwen3.5_27b_w4a8_int.safetensors", 37)}
 
 
 def packed_plan(first: str, size: str) -> list[tuple[str, str]]:
@@ -109,6 +114,7 @@ def find_files(folders: list[str]) -> dict[tuple[str, int], str]:
 def saved(first: str, found: dict) -> float:
     """GB that need no room: files the setup would fetch, found on the drive of the first folder."""
     big = [("Wan2.2_VAE.pth", 2818839170)] + [k for k in found if k[0].startswith("model.safetensors-") and k[0].endswith("-of-00011.safetensors")]
+    big = [k for k in big if k[0].endswith(".pth") or k[1] > 4e9]  # the original's parts; the FP8 ones are smaller
     here = lambda p: os.path.splitdrive(os.path.abspath(p))[0].lower()
     return sum(size for name, size in set(big) if (name, size) in found and os.name == "nt" and here(found[name, size]) == here(first) and not os.path.exists(os.path.join(first, "vae" if name.endswith(".pth") else "text_encoder", name))) / 1e9
 
@@ -166,6 +172,7 @@ def main() -> None:
     ap.add_argument("--copy-from", default="", help="folders that already hold model files, separated by ;")
     ap.add_argument("--turbo-lora", action="store_true", help="also fetch Alissonerdx's DMD2 LoRA")
     ap.add_argument("--experts", default="nvfp4", choices=["nvfp4", *PACKED], help="small or big: our packed experts, one SSD, far less to read")
+    ap.add_argument("--text-encoder", default="original", choices=list(ENCODERS), help="original 56 GB, fp8 31 GB (both Qwen's own), 4bit 18 GB (Alissonerdx's for ComfyUI)")
     args = ap.parse_args()
     first, second = args.dir, "" if args.second_dir.strip().lower() == "none" else args.second_dir
     from huggingface_hub import hf_hub_download, snapshot_download
@@ -173,20 +180,25 @@ def main() -> None:
     packed = args.experts in PACKED
     second = "" if packed else second
     found = find_files(comfy_folders())
-    room(first, second, args.experts, saved(first, found))
+    room(first, second, args.experts, saved(first, found) + ENCODERS[args.text_encoder][3])
     jobs = [(n, d) for n, d in plan(first, "") if n in META and n != MAIN] if packed else plan(first, second)
     reuse([p.strip() for p in args.copy_from.split(";") if p.strip()], first, jobs)
     at = lambda name: os.path.join(first, name)
     take_found("sand-ai/MAGI-2-TurboVAED", at("turbo_vae"), found)
     take_found("Wan-AI/Wan2.2-TI2V-5B", at("vae"), found, "Wan2.2_VAE.pth")
     take_found("earlab/EAR_VAE", at("ear_vae"), found, "pretrained_weight/ear_vae_44k.pyt")
-    take_found("Qwen/Qwen3.5-27B", at("text_encoder"), found)
+    folder, repo, one, _ = ENCODERS[args.text_encoder]
+    take_found(repo, at(folder), found, one)
     snapshot_download("sand-ai/MAGI-2-TurboVAED", local_dir=at("turbo_vae"))
     hf_hub_download("Wan-AI/Wan2.2-TI2V-5B", "Wan2.2_VAE.pth", local_dir=at("vae"))
     hf_hub_download("earlab/EAR_VAE", "pretrained_weight/ear_vae_44k.pyt", local_dir=at("ear_vae"))
     if args.turbo_lora:
         hf_hub_download("Alissonerdx/MAGI-2-ComfyUI", "loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors", local_dir=first)
-    snapshot_download("Qwen/Qwen3.5-27B", local_dir=at("text_encoder"))
+    if one:  # made for ComfyUI: the weights alone. The small files next to them come from Qwen.
+        hf_hub_download(repo, one, local_dir=at(folder))
+        snapshot_download("Qwen/Qwen3.5-27B", local_dir=at(folder), allow_patterns=["*.json", "*.jinja", "merges.txt", "LICENSE"], ignore_patterns=["model.safetensors.index.json"])
+    else:
+        snapshot_download(repo, local_dir=at(folder))
     for name, folder in jobs:
         hf_hub_download(BASE_REPO, name, local_dir=folder)
     if packed:

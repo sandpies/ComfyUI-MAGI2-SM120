@@ -32,13 +32,26 @@ def drive_list(first: str, second: str, drives: str = "") -> list[str]:
     return bases
 
 
-def _encoder_missing(folder: str) -> int:
+FOLDERS = {"original": "text_encoder", "FP8": "text_encoder_fp8", "4-bit": "text_encoder_4bit"}  # in the model folder, best first
+
+
+def files_missing(folder: str) -> int:
+    """How many weight files are not there. -1: there is no text encoder in this folder."""
     try:
         with open(os.path.join(folder, "model.safetensors.index.json"), encoding="utf-8") as f:
             names = set(json.load(f)["weight_map"].values())
+        return sum(not os.path.isfile(os.path.join(folder, n)) for n in names)
     except (OSError, ValueError, KeyError):
-        return -1
-    return sum(not os.path.isfile(os.path.join(folder, n)) for n in names)
+        pass
+    alone = os.path.isdir(folder) and any(f.endswith(".safetensors") and not f.startswith("model.safetensors-") for f in os.listdir(folder))
+    return 0 if alone and os.path.isfile(os.path.join(folder, "config.json")) else -1
+
+
+def folder_of(root: str, choice: str = "auto") -> str:
+    """The text encoder that was picked, or the best one that is there."""
+    if choice in FOLDERS:
+        return os.path.join(root, FOLDERS[choice])
+    return next((p for p in (os.path.join(root, f) for f in FOLDERS.values()) if files_missing(p) == 0), os.path.join(root, FOLDERS["original"]))
 
 
 def packed_missing(folder: str) -> list[int]:
@@ -78,8 +91,9 @@ def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", ot
             both = drive_list(first, other)
             if len(both) > 1 and all(any(shard(b, n) for b in both) for n in LAYERS):
                 hint = f"The other files are in {other}: choose 2 SSDs"
-    left = _encoder_missing(os.path.join(first, "text_encoder"))
-    add("Text encoder", "ok" if left == 0 else "missing", "found" if left == 0 else "not found" if left < 0 else f"{left} files missing")
+    here = [name for name, folder in FOLDERS.items() if files_missing(os.path.join(first, folder)) == 0]
+    left = files_missing(os.path.join(first, "text_encoder"))
+    add("Text encoder", "ok" if here else "missing", f"found: {', '.join(here)}" if here else "not found" if left < 0 else f"{left} files missing")
     picture = has("vae", "Wan2.2_VAE.pth") and has("turbo_vae", "config.json") and has("turbo_vae", "model.safetensors")
     add("Picture decoders", "ok" if picture else "missing", "found" if picture else "not found")
     sound = has("ear_vae", "pretrained_weight", "ear_vae_44k.pyt") and has("base", "audio_latent_stats.safetensors")

@@ -154,17 +154,25 @@ def choose_experts() -> str:
     return {"1": "small", "2": "big", "3": "nvfp4"}[ask("1, 2 or 3", ("1", "2", "3"), "1")]
 
 
-def choose(drives: list[dict], experts: str = "nvfp4") -> tuple[str, str]:
+def choose_encoder() -> str:
+    print("\nWhich text encoder? It reads your prompt once for every new prompt.")
+    print("  1 = original: 56 GB")
+    print("  2 = FP8:      31 GB, Qwen's own smaller version")
+    print("  3 = 4-bit:    18 GB, Alissonerdx's version for ComfyUI")
+    return {"1": "original", "2": "fp8", "3": "4bit"}[ask("1, 2 or 3", ("1", "2", "3"), "1")]
+
+
+def choose(drives: list[dict], experts: str = "nvfp4", less: int = 0) -> tuple[str, str]:  # less: GB saved by a smaller text encoder
     if experts != "nvfp4":
         saved = pack_paths.CHECKPOINT if os.path.isfile(PATHS) else ""
-        return ask_folder("Where should it go?", drives, download_models.PACKED[experts][1], saved=saved), ""
+        return ask_folder("Where should it go?", drives, download_models.PACKED[experts][1] - less, saved=saved), ""
     print("\nHow many SSDs should the model use?")
     print(f"  1 = simple: everything in one folder, about {download_models.ONE} GB")
     print(f"  2 = faster loading: about {download_models.FIRST} GB on one and {download_models.SECOND} GB on another")
     saved, saved_2 = (pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) if os.path.isfile(PATHS) else ("", "")
     if ask("1 or 2", ("1", "2"), "2" if saved_2 else "1") == "1":
-        return ask_folder("Where should it go?", drives, download_models.ONE, saved=saved), ""
-    first = ask_folder("First SSD", drives, download_models.FIRST, saved=saved)
+        return ask_folder("Where should it go?", drives, download_models.ONE - less, saved=saved), ""
+    first = ask_folder("First SSD", drives, download_models.FIRST - less, saved=saved)
     while True:
         second = ask_folder("Second SSD", drives, download_models.SECOND, used=first[0].upper() if WINDOWS else drive_of(first, drives), saved=saved_2)
         a, b = drive_of(first, drives), drive_of(second, drives)
@@ -175,13 +183,13 @@ def choose(drives: list[dict], experts: str = "nvfp4") -> tuple[str, str]:
             return first, ""
 
 
-def steps(first: str, second: str, experts: str = "nvfp4") -> tuple[dict, list[tuple[str, list[str]]]]:
+def steps(first: str, second: str, experts: str = "nvfp4", encoder: str = "original") -> tuple[dict, list[tuple[str, list[str]]]]:
     repo = pack_paths.setting("repo")
     settings = {"repo": repo, "checkpoint": first, "checkpoint_2": second}
     py, todo = sys.executable, []
     if not os.path.isfile(os.path.join(pack_paths.MAGI2_REPO, "inference", "pipeline", "pipeline.py")):
         todo.append(("Sand AI's inference code", ["git", "clone", "--depth", "1", MAGI2_URL, pack_paths.MAGI2_REPO]))
-    fetch = [py, os.path.join(PACK, "download_models.py"), "--dir", first, "--second-dir", second or "none", "--experts", experts]
+    fetch = [py, os.path.join(PACK, "download_models.py"), "--dir", first, "--second-dir", second or "none", "--experts", experts, "--text-encoder", encoder]
     old = [p for p in (pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) if p and os.path.isdir(p)]
     fetch += ["--copy-from", ";".join(old)] if old else []
     todo.append(("The model (this is the long one)", fetch))
@@ -214,8 +222,9 @@ def main() -> int:
     if args.check:
         return 0 if show_model(pack_paths.CHECKPOINT, pack_paths.CHECKPOINT_2) else 1
     experts = choose_experts()
-    first, second = choose(drives, experts)
-    settings, todo = steps(first, second, experts)
+    encoder = choose_encoder()
+    first, second = choose(drives, experts, download_models.ENCODERS[encoder][3])
+    settings, todo = steps(first, second, experts, encoder)
     print("\nThis will happen:")
     print(f"  0. Save your folders in {PATHS}")
     for i, (title, _) in enumerate(todo, 1):

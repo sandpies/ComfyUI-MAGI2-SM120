@@ -381,11 +381,17 @@ class Magi2SM120LoadCond:
         return (cond,)
 
 
+TEXT_ENCODERS = ["auto", *text_stream.FOLDERS]
+
+
 def _encode_groups(
-    prompt: str, groups: list[dict], text_encoder_dir: str, wan_vae_path: str, cache_dir: str, root: str
+    prompt: str, groups: list[dict], text_encoder_dir: str, wan_vae_path: str, cache_dir: str, root: str, text_encoder: str = "auto"
 ) -> dict:
     """Reference groups + prompt -> conditioning, from the cache when nothing changed."""
-    text_encoder_dir = text_encoder_dir.strip() or os.path.join(root, "text_encoder")
+    text_encoder_dir = text_encoder_dir.strip() or text_stream.folder_of(root, text_encoder)
+    if text_stream.files_missing(text_encoder_dir):
+        raise FileNotFoundError(f"The text encoder in {text_encoder_dir} is missing or not complete. Run the setup again, or pick another one in text_encoder.")
+    packing = text_stream.packing(text_encoder_dir)
     cache_dir = cache_dir.strip() or os.path.join(root, "cond_cache")
     os.makedirs(cache_dir, exist_ok=True)
     groups = parse_groups(groups)
@@ -396,7 +402,7 @@ def _encode_groups(
         prompt,
         all_paths,
         tokenizer_rev=f"transformers-{importlib.metadata.version('transformers')}",
-        extra_opts={"slots": omni_refs.slot_layout(groups)} if groups else None,
+        extra_opts={**({"slots": omni_refs.slot_layout(groups)} if groups else {}), **({"text_encoder": packing} if packing else {})},
     )
     cache_file = os.path.join(cache_dir, f"cond_{key_info['key']}.pt")
     if os.path.isfile(cache_file):
@@ -507,6 +513,7 @@ class Magi2SM120EncodeCond:
                 "ref_video_1": ("STRING", {"default": ""}),
                 "ref_audio_1": ("STRING", {"default": ""}),
                 "extra_refs_json": ("STRING", {"multiline": True, "default": ""}),
+                "text_encoder": (TEXT_ENCODERS, {"default": "auto"}),
             },
             "hidden": {"graph": "PROMPT"},
         }
@@ -524,6 +531,7 @@ class Magi2SM120EncodeCond:
         ref_video_1: str = "",
         ref_audio_1: str = "",
         extra_refs_json: str = "",
+        text_encoder: str = "auto",
         graph=None,
     ):
         groups: list[dict] = []
@@ -551,7 +559,7 @@ class Magi2SM120EncodeCond:
             if extra_refs_json.strip():
                 groups.extend(parse_groups(extra_refs_json))
 
-            return (_encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph)),)
+            return (_encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph), text_encoder),)
 
 
 class Magi2SM120OmniEncode:
@@ -572,6 +580,7 @@ class Magi2SM120OmniEncode:
                 "wan_vae_path": ("STRING", {"default": "", "advanced": True}),
                 "cache_dir": ("STRING", {"default": "", "advanced": True}),
             },
+            "optional": {"text_encoder": (TEXT_ENCODERS, {"default": "auto", "advanced": True})},
             "hidden": {"graph": "PROMPT"},
         }
 
@@ -593,12 +602,12 @@ class Magi2SM120OmniEncode:
         paths = [omni_refs.resolve(r["file"], root) for r in omni_refs.parse_board(refs)]
         return str([(p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths if os.path.isfile(p)])
 
-    def encode(self, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, graph=None):
+    def encode(self, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto", graph=None):
         board = omni_refs.parse_board(refs)
         groups = omni_refs.to_groups(board, folder_paths.get_input_directory())
         full = omni_refs.compose(prompt, board)
         print(f"[magi2-node] Omni prompt with {len(board)} reference(s):\n{full}", flush=True)
-        return (_encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph)), full)
+        return (_encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(graph), text_encoder), full)
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/check")
