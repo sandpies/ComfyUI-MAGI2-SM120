@@ -110,11 +110,16 @@ On **Omni Prompt + References**, click **Enhance** to preview an editable MAGI-2
 
 The **Writer** line on the node shows which language model does it. Leave it on *Whatever is running on this PC*, or choose basalt, LM Studio, Unsloth Studio, llama.cpp, Ollama, KoboldCpp, text-generation-webui, Jan, vLLM, an online one (OpenAI, Gemini, Claude, Grok, OpenRouter), or type your own address. The cog holds the address, the API key and a test. With an online writer your text is sent to that service; with one on this PC nothing leaves it. A writer on this PC shares the card: it uses the graphics card in turns with MAGI-2: Enhance waits for a running render, and the writer is asked to unload before the next one. The writer receives the brief, timing, aspect ratio and reference roles, notes and sound settings. Media stays on the board.
 
+With references the caption comes as plain sections (CINEMATOGRAPHY, SCENE, PERFORMANCE, SOUND), without them in MAGI-2's own layout with # headings: leave those in.
+
 The writer uses a single directly connected sampler when available and defaults to 5 seconds and 16:9. Start with `30s` to specify a duration up to 30 seconds. This sets the caption's timeline only, not the sampler.
 
 ## Good to know
 
 - **Two-stage** is a little softer than all steps at full size, and its sound is quieter. `full_steps` 6 gives more detail.
+- **Text encoder:** the setup offers the original (56 GB), FP8 (31 GB) and 4-bit (18 GB). You can have several; **text_encoder** on the prompt node switches. The same prompt and seed give a slightly different take with each.
+- **Long films:** up to 30 seconds in one go. 30 seconds at `1280x720` and 25 fps ran on an RTX 5090 with 64 GB of RAM (43 minutes for 6 turbo steps). Smaller cards: try 12.5 fps or `896x512` first.
+- **A reference picture with the same shape as the film** (a 3:4 photo for a 3:4 film) used to show up as its first frame. The pack now places it on another canvas by itself.
 - **Nothing is drawn twice:** drafts and finished steps stay in `output/magi2_drafts`. Delete that folder to get the space back.
 - **Cancel** works within a step.
 
