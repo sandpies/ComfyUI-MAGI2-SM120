@@ -237,6 +237,64 @@ def read_unbuffered_overlapped(
         k.CloseHandle(h)
 
 
+def read_many(pieces: list, chunk_bytes: int = 8 * 1024 * 1024, qd: int = 32) -> None:
+    """[(path, offset, length, memory)], offsets and memory on a page: up to ``qd`` of them are under way at a time, over all files.
+    The room at ``memory`` goes on to the end of the last page. Raises when a file ends too early."""
+    k, files, slots, todo = _k32(), {}, [], []
+    for path, offset, length, to in pieces:
+        if offset % 4096 or to % 4096:
+            raise ValueError(f"not on a page: offset {offset}, memory {to}")
+        todo += [(path, offset + i, min(chunk_bytes, length - i), to + i) for i in range(0, length, chunk_bytes)]
+    todo.reverse()
+    active = {}
+    try:
+        for path in {p[0] for p in pieces}:
+            h = k.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, None)
+            if h == INVALID_HANDLE_VALUE:
+                raise IOError(f"CreateFileW failed for {path}: err={ctypes.get_last_error()}")
+            files[path] = h
+        for _ in range(min(qd, 64, len(todo))):
+            event = k.CreateEventW(None, True, False, None)
+            if not event:
+                raise IOError("CreateEventW failed")
+            slots.append((OVERLAPPED(), event))
+
+        def submit(i: int) -> None:
+            path, offset, need, to = todo.pop()
+            ov, event = slots[i]
+            k.ResetEvent(event)
+            ov.Internal, ov.InternalHigh, ov.hEvent = 0, 0, event
+            ov.u.s.Offset, ov.u.s.OffsetHigh = offset & 0xFFFFFFFF, offset >> 32
+            if not k.ReadFile(files[path], ctypes.c_void_p(to), (need + 4095) // 4096 * 4096, None, ctypes.byref(ov)):
+                err = ctypes.get_last_error()
+                if err != ERROR_IO_PENDING:
+                    raise IOError(f"ReadFile failed for {path} at {offset}: err={err}")
+            active[i] = path, offset, need
+
+        for i in range(len(slots)):
+            submit(i)
+        got = wintypes.DWORD(0)
+        while active:
+            live = list(active)
+            hit = k.WaitForMultipleObjects(len(live), (wintypes.HANDLE * len(live))(*[slots[i][1] for i in live]), False, INFINITE)
+            if not WAIT_OBJECT_0 <= hit < WAIT_OBJECT_0 + len(live):
+                raise IOError(f"WaitForMultipleObjects failed: rc={hit} err={ctypes.get_last_error()}")
+            i = live[hit - WAIT_OBJECT_0]
+            path, offset, need = active.pop(i)
+            ok = k.GetOverlappedResult(files[path], ctypes.byref(slots[i][0]), ctypes.byref(got), True)
+            if got.value < need:
+                raise IOError(f"{path} at {offset}: {got.value} of {need} bytes, err={0 if ok else ctypes.get_last_error()}. Please download it again.")
+            if todo:
+                submit(i)
+    finally:
+        for i in active:  # after an error: no read may still write into the memory
+            k.GetOverlappedResult(files[active[i][0]], ctypes.byref(slots[i][0]), ctypes.byref(wintypes.DWORD(0)), True)
+        for _, event in slots:
+            k.CloseHandle(event)
+        for h in files.values():
+            k.CloseHandle(h)
+
+
 def _selftest(target_dir: str, size_gib: float, qd: int, chunk_mb: int, keep: bool):
     align = query_sector_size(target_dir)
     nbytes = int(size_gib * 1024**3)
@@ -293,7 +351,7 @@ def _selftest(target_dir: str, size_gib: float, qd: int, chunk_mb: int, keep: bo
 
 
 if sys.platform != "win32":
-    from magi2_linuxio import AlignedHostBuffer, query_sector_size, read_unbuffered_overlapped  # noqa: F811
+    from magi2_linuxio import AlignedHostBuffer, query_sector_size, read_many, read_unbuffered_overlapped  # noqa: F811
 
 
 if __name__ == "__main__":

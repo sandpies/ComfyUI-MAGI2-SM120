@@ -7,6 +7,7 @@ The unpacker is compiled by the graphics driver's own compiler, so nobody needs 
 from __future__ import annotations
 
 import gpu_code
+import numpy as np
 import torch
 from expert_files import EXPERTS, INNER, WIDTH
 from gpu_code import tl
@@ -238,6 +239,14 @@ extern "C" __global__ void rotate(const unsigned short* __restrict__ x, i8* __re
   float f = 127.f / top; u32 o[4]; U_ for (int k = 0; k < 4; k++) o[k] = (whole(v[4 * k] * f) & 255) | (whole(v[4 * k + 1] * f) & 255) << 8 | (whole(v[4 * k + 2] * f) & 255) << 16 | whole(v[4 * k + 3] * f) << 24;
   *(uint4*)(out + (size_t)r * 512 + L * 16) = make_uint4(o[0], o[1], o[2], o[3]); if (!L) scale[r] = top * (0.0625f / 127.f);
 }
+// How much an expert adds to a token: the square of the length of share * result, for every row [512] in BF16
+extern "C" __global__ void weigh(const unsigned short* __restrict__ each, const int* __restrict__ where, const float* __restrict__ share, float* __restrict__ out, int n) {
+  int L = threadIdx.x & 31, r = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5); if (r >= n) return;
+  const uint4* from = (const uint4*)(each + (size_t)where[r] * 512 + L * 16); float sum = 0.f;
+  U_ for (int i = 0; i < 2; i++) { uint4 y = from[i]; u32 z[4] = {y.x, y.y, y.z, y.w}; U_ for (int k = 0; k < 4; k++) { float a = __uint_as_float(z[k] << 16), b = __uint_as_float(z[k] & 0xffff0000u); sum += a * a + b * b; } }
+  U_ for (int b = 1; b < 32; b *= 2) sum += swap(sum, b);
+  if (!L) out[r] = sum * share[r] * share[r];
+}
 """
 SHARED = 98304  # bytes: a tile's inputs and two steps of weights
 
@@ -262,25 +271,23 @@ def _codes(lengths: list[int]) -> list[int]:
 
 
 def table(lengths: list[int]) -> torch.Tensor:
-    """For every next 12 bits: bits used | how many values << 4 | the values from bit 8 on, as 8-bit floats."""
-    floats = [v & 255 for v in range(-15, 16)]
-    first = [None] * (1 << PEEK)
-    for i, (code, n) in enumerate(zip(_codes(lengths), lengths)):
-        first[code << (PEEK - n) : (code + 1) << (PEEK - n)] = [(i, n)] * (1 << (PEEK - n))
-    if None in first or len(first) != 1 << PEEK:
+    """For every next 12 bits: bits used | how many values << 4 | the values from bit 8 on. 31 codes: one value each, 225: two values each."""
+    values = [(i - 15,) for i in range(31)] if len(lengths) == 31 else [(i // 15 - 7, i % 15 - 7) for i in range(225)]
+    codes = np.array(_codes(lengths))
+    long, start = np.array(lengths), codes << (PEEK - np.array(lengths).clip(max=PEEK))
+    order = np.argsort(start, kind="stable")
+    symbol = np.repeat(order, 1 << (PEEK - long[order]))
+    if long.min() < 1 or long.max() > PEEK or symbol.size != 1 << PEEK:
         raise ValueError("damaged code table")
-    out = []
-    for z in range(1 << PEEK):
-        used = got = value = 0
-        while got < 7:
-            i, n = first[(z << used) & ((1 << PEEK) - 1)]
-            if used + n > PEEK:
-                break
-            value |= floats[i] << (8 + 8 * got)
-            used, got = used + n, got + 1
-        value |= got << 4 | used
-        out.append(value - (1 << 64) if value >> 63 else value)
-    return torch.tensor(out, dtype=torch.int64)
+    each, pack = len(values[0]), np.array([sum((v & 255) << (8 * k) for k, v in enumerate(vs)) for vs in values], dtype=np.uint64)
+    ahead = np.arange(1 << PEEK)
+    used, got, out, on = np.zeros_like(ahead), np.zeros_like(ahead), np.zeros(1 << PEEK, dtype=np.uint64), np.ones(1 << PEEK, bool)
+    for _ in range(7 // each):
+        i = symbol[(ahead << used) & ((1 << PEEK) - 1)]
+        on &= used + long[i] <= PEEK
+        out |= np.where(on, pack[i] << (8 + 8 * got).astype(np.uint64), np.uint64(0))
+        used, got = used + long[i] * on, got + each * on
+    return torch.from_numpy((out | (got << 4 | used).astype(np.uint64)).view(np.int64).copy())
 
 
 @gpu_code.jit
@@ -325,9 +332,45 @@ class Experts8:
             out += [w, (top * (most / 127)).view(-1)]
         return out
 
-    def experts(self, weights, x, ids, share) -> torch.Tensor:
+    def paired(self, places, busy, rough: dict, good: dict, block: torch.Tensor) -> list[torch.Tensor]:
+        """The same from two files (expert_files.PairedFiles): each expert from the copy that was read for it."""
+        out, dev = [], self.device
+        send = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(dev, non_blocking=True)  # noqa: E731  small: the driver takes a copy at once
+        words = block[: block.numel() // 4 * 4].view(torch.uint32)
+        for p, (n, w) in enumerate(self.room.items()):
+            key = (n, *(bytes(c) for c in (*good[n]["code"], *rough[n]["code"])))
+            if key not in self.tables:
+                codes = [*good[n]["code"], *rough[n]["code"]]
+                ones = [self._one(tuple(c)) for c in codes]
+                self.tables[key] = [t for t, _ in ones], [m for _, m in ones]
+            tables, most = self.tables[key]
+            kind = np.where(busy, good[n]["kind"], len(tables) - 1).astype(np.uint8)
+            top_value = send(np.array(most, dtype=np.float32)[kind])[:, None, None]
+            at_words, at_lengths, at_scale = places[3 * p : 3 * p + 3]
+            blocks, rows, cols = w.numel() // SPAN, w.shape[1], w.shape[2] // 64
+            if (at_words % 4).any() or (at_lengths % 2).any():
+                raise ValueError("expert words do not start on a word")
+            shorts = block[: block.numel() // 2 * 2].view(torch.int16)
+            size = shorts[send(at_lengths // 2)[:, None] + torch.arange(blocks // EXPERTS, device=dev)].to(torch.int64) & 0xFFFF
+            start = (send(at_words // 4)[:, None] + size.cumsum(1) - size).to(torch.uint32).contiguous()
+            low, step = send(np.array([(good if b else rough)[n]["range"] for b in busy], dtype=np.float32)).unbind(1)
+            scale = block[send(at_scale)[:, None] + torch.arange(rows * cols, device=dev)].view(EXPERTS, rows, cols)
+            scale = torch.exp2(low[:, None, None] + step[:, None, None] * scale.float())
+            top = scale.amax(2, keepdim=True)
+            _run("unpack", (blocks + THREADS - 1) // THREADS, THREADS, [words, start, torch.stack(tables), w, (scale / top * (127 / top_value)).contiguous(), blocks, send(kind), blocks // THREADS // EXPERTS])
+            out += [w, (top * (top_value / 127)).reshape(-1)]
+        return out
+
+    def _one(self, code: tuple):
+        """One code's table on the card and the largest value it has. The good files share a handful of codes."""
+        if code not in self.tables:
+            values = range(-15, 16) if len(code) == 31 else [max(abs(i // 15 - 7), abs(i % 15 - 7)) for i in range(225)]
+            self.tables[code] = table(list(code)).to(self.device), float(max(abs(v) for v, bits in zip(values, code) if bits) or 1)
+        return self.tables[code]
+
+    def experts(self, weights, x, ids, share, did=None) -> torch.Tensor:
         """x [n, 512] bf16, ids and share [n, 8], n up to piece -> the weighted sum of each token's experts, [n, 512] bf16.
-        Never waits for the card."""
+        did [n, 8]: filled with how much each of them added (the square of its length). Never waits for the card."""
         gate_up, gate_up_scale, down, down_scale = weights
         n, dev = x.shape[0], x.device
         routed = n * ROUTES
@@ -348,4 +391,6 @@ class Experts8:
         _run("experts", self.blocks, 256, [q, q_scale, token.int(), gate_up, gate_up_scale, down, down_scale, *tiles, self.hidden, self.hidden_scale, self.each, tile.numel()], SHARED)
         out = torch.empty((n, WIDTH), dtype=torch.bfloat16, device=dev)
         _packed_gather_kernel[(n,)](self.each, where, share.contiguous(), out, num_warps=4)
+        if did is not None:
+            _run("weigh", (routed + 3) // 4, 128, [self.each, where, share.contiguous(), did, routed])
         return out

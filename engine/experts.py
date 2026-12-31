@@ -4,13 +4,14 @@ only the files (expert_files) and the product (here) differ.
     experts = open_experts(...); experts.start(); experts.layer(5, heads, rw, rb, video, sound, out, 32768)"""
 from __future__ import annotations
 
+import numpy as np
 import torch
 
 import flash_kernels
 import mmq_gpu
 import packed_gpu
 import triton_router
-from expert_files import EXPERTS, MmqFiles, Nvfp4Files, PackedFiles
+from expert_files import EXPERTS, HEADS, MmqFiles, Nvfp4Files, PackedFiles, PairedFiles
 from expert_stream import ExpertStream
 
 ROUTE_SCALE = 5.16
@@ -82,18 +83,61 @@ class Packed:
             out[rows, h] = self.room.experts(w, x, ids, share).to(out.dtype)
 
 
-KINDS = {"nvfp4": Nvfp4, "mmqgpu": Mmq, "packed": Packed}
+class Paired(Packed):
+    """Packed experts in two copies: the good one of an expert is only read when it was busy in the step before."""
+
+    name = "paired-int8"
+
+    def __init__(self, device, act):
+        super().__init__(device, act)
+        self.last, self.now, self.did = {}, {}, torch.empty((self.PIECE, 8), dtype=torch.float32, device=device)
+
+    def begin(self, files, first: bool) -> None:
+        """Before the reads of a step are lined up. A step that broke off says nothing about the experts and is not counted."""
+        if len(self.now) == len(files.layers) * HEADS:
+            keys = list(self.now)
+            did = torch.stack([self.now[k] for k in keys]).cpu().double().numpy()  # [layers * heads, picture | sound | text, experts]
+            part = (did / np.maximum(did.sum(2, keepdims=True), 1)).sum(1)  # picture, sound and text count the same
+            order = np.argsort(-part, axis=1, kind="stable")[:, : files.busy]
+            busy = np.zeros(part.shape, bool)
+            np.put_along_axis(busy, order, True, 1)
+            self.last = dict(zip(keys, busy))
+        self.now = {}
+        files.begin(None if first or not self.last else self.last)
+
+    def layer(self, layer: int, sound_tokens: int) -> None:
+        self.at, self.sound_tokens = layer, sound_tokens
+
+    def head(self, weights, heads, h, rw, rb, video, sound, out, chunk) -> None:
+        w = self.room.paired(*weights)
+        total = torch.zeros(3 * EXPERTS, dtype=torch.int64, device=heads.device)
+        kinds = ((video, 0), (sound[: self.sound_tokens], 1), (sound[self.sound_tokens :], 2))
+        for rows, kind in ((r, kind) for tokens, kind in kinds if tokens.numel() for r in _pieces(tokens, min(chunk, self.PIECE))):
+            x, did = heads[rows, h], self.did[: rows.numel()]
+            ids, share = triton_router.triton_route_topk8(x, rw, rb, ROUTE_SCALE)
+            out[rows, h] = self.room.experts(w, x, ids, share, did).to(out.dtype)
+            # Whole numbers add up to the same sum in any order, so the same film is drawn the same way again.
+            total.index_add_(0, (ids.long() + kind * EXPERTS).view(-1), (did.double() * 2**20).clamp_max_(2.0**40).long().view(-1))
+        self.now[self.at, h] = total.view(3, EXPERTS)
+
+
+KINDS = {"nvfp4": Nvfp4, "mmqgpu": Mmq, "packed": Packed, "paired": Paired}
 
 
 class Experts:
     def __init__(self, files, stream: ExpertStream, act, device="cuda"):
         self.files, self.stream, self.kind = files, stream, KINDS[files.codec](device, act)
 
-    def start(self) -> None:
+    def start(self, first: bool = False) -> None:
+        """first: the first step of a film."""
+        if self.files.codec == "paired":
+            self.kind.begin(self.files, first)
         self.stream.start()
 
-    def layer(self, layer: int, heads, rw, rb, video, sound, out, chunk: int) -> None:
-        """heads and out: [tokens, 16, 512]. video and sound: which tokens (text goes with sound)."""
+    def layer(self, layer: int, heads, rw, rb, video, sound, out, chunk: int, sound_tokens: int = 0) -> None:
+        """heads and out: [tokens, 16, 512]. video and sound: which tokens (text goes with sound, after the first ``sound_tokens``)."""
+        if self.files.codec == "paired":
+            self.kind.layer(layer, sound_tokens)
         for unit, block in self.stream.layer(layer):
             for h, weights in self.files.heads(layer, unit, block):
                 self.kind.head(weights, heads, h, rw[h], rb[h], video, sound, out, chunk)

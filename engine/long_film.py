@@ -390,7 +390,7 @@ def step(m, x, text, coords, modality, time_features, valid):
                 heads = film.block.view(S, g.MOE_HEADS, g.D_HEAD)
                 for name in ("shared_gate_up_proj", "shared_down_proj", "modality_gate_up_proj", "modality_down_proj", "merge_linear"):
                     weight(f"{p}.{name}.weight")  # the next layer's round needs them, and the reader moves on before it
-                m.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, heads, m.moe_chunk)
+                m.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, heads, m.moe_chunk, sizes[1])
         clock("done")
     finally:
         del m._g

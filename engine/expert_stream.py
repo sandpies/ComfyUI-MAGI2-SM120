@@ -14,6 +14,7 @@ import magi2_winio as wio
 import torch
 
 PAGE, CHUNK, DEPTH = 4096, 8 * 1024 * 1024, 8  # DEPTH reads of CHUNK are open at a time
+MANY, SMALL = 64, 1024 * 1024  # and so many of SMALL when a unit lies in many places
 GIB = 1024**3
 KEEP_RAM_FREE = 6 * GIB  # below this Windows starts paging
 AUTO = -1.0  # keep as many experts in memory as the film and the PC leave room for
@@ -43,6 +44,9 @@ def room_for(reads) -> int:
 
 def read_unit(reads, slot, start: int) -> list[tuple[int, int, int]]:
     """Reads a unit into the slot at ``start``. Returns (place in the slot, place in the block, length)."""
+    if len(reads) > 8:  # only PairedFiles: whole pages, already in the order of the block. Many reads at a time, one copy
+        wio.read_many([(r.path, r.offset, r.length, slot.buf.ptr + start + r.at) for r in reads], SMALL, MANY)
+        return [(start, 0, max(r.at + r.length for r in reads))]
     out = []
     for r in reads:
         skip = r.offset % PAGE
@@ -133,7 +137,7 @@ class ExpertStream:
     def fill(self, spare_vram: int | None = None) -> None:
         """Reads the units that stay in memory, once. Never more than fits: RAM keeps 6 GiB free, the card what the caller spares.
         Automatic takes what is left of both, with more room to spare; without a word from the caller, nothing on the card."""
-        if self.filled:
+        if self.filled or self.files.codec == "paired":  # there every step reads something else
             return
         self.filled = True
         units = [(layer, u) for layer in self.files.layers for u in range(self.files.units) if (layer, u) not in self.in_ram]

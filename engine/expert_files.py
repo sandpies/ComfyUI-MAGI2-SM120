@@ -9,6 +9,8 @@ import re
 import struct
 from typing import NamedTuple
 
+import numpy as np
+
 LAYERS = range(2, 38)
 HEADS, EXPERTS, WIDTH, INNER = 16, 256, 512, 2048
 
@@ -256,3 +258,118 @@ class PackedFiles:
     def identity(self) -> dict:
         prints = [[k, os.path.getsize(p), os.stat(p).st_mtime_ns, d] for k, (p, d) in sorted(self.paths.items())]
         return {"checkpoint": _digest(prints), "profile": self.profile, "codec": self.codec}
+
+
+class PairedFiles:
+    """Every expert twice: a rough copy in this folder and a good copy in another one (paired.json says where, and how many are busy).
+    A step reads the good copy of the experts that did the most in the step before, and the rough copy of all others. The first step
+    of a film has no step before it: it reads the good copy of every expert.
+    Reads are whole pages that lie in the block just as they come from the drive, so a unit goes to the card in one piece."""
+
+    codec, units, NOTE = "paired", HEADS, "paired.json"
+    ROUGH = "even steps, 1024 values a block, one 8-bit log scale per 64, canonical codes up to 12 bits for two values"
+    PAGE, NEAR = 4096, 131072  # a gap up to NEAR is read along: cheaper than one more read
+    PARTS = tuple((n, EXPERTS * r * w) for n, (r, w) in PackedFiles.ROWS.items())
+
+    def __init__(self, folder: str, layers=LAYERS):
+        with open(os.path.join(folder, self.NOTE), encoding="utf-8") as f:
+            note = json.load(f)
+        self.busy, self.layers = max(1, min(EXPERTS, int(note["busy"]))), tuple(layers)
+        self.places, self.small, prints = {}, {}, []
+        self.sources = (folder, os.path.normpath(os.path.join(folder, note["good"])))
+        for good, where in enumerate(self.sources):
+            for layer in self.layers:
+                prints.append(self._open(layer, good, os.path.join(where, f"experts_L{layer:02d}.safetensors")))
+        self.checkpoint, self.profile = _digest(prints), f"paired_{self.busy}"
+        self.chosen, self.plans = None, {}
+        self.unit_bytes = max(self._plan(layer, h, np.ones(EXPERTS, bool))[2] for layer in self.layers for h in range(HEADS)) + 64
+
+    def _open(self, layer: int, good: int, path: str):
+        """Where each expert's words, block lengths and scales start in the file. The few small fields stay in memory."""
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{os.path.basename(path)} is missing in {os.path.dirname(path)}")
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            raw = f.read(n)
+            h = json.loads(raw)
+            about, start = h.pop("__metadata__", {}), 8 + n
+            if about.get("format") != (PackedFiles.BY_USE if good else self.ROUGH) or about.get("layer") != str(layer):
+                raise ValueError(f"{path} is not the {'good' if good else 'rough'} expert file of layer {layer}")
+            if os.path.getsize(path) != start + max(v["data_offsets"][1] for v in h.values()):
+                raise ValueError(f"{path} is not complete")
+
+            def field(name, kind):
+                a, b = h[name]["data_offsets"]
+                f.seek(start + a)
+                return np.frombuffer(f.read(b - a), kind)
+
+            for head in range(HEADS):
+                at, sizes, small = [], [], {}
+                for name, count in self.PARTS:
+                    key = f"H{head:02d}.{name}."
+                    long = field(key + "lengths", "<u2").reshape(EXPERTS, -1).sum(1, dtype=np.int64) * 4
+                    words, lengths, scale = (start + h[key + part]["data_offsets"][0] for part in ("words", "lengths", "scale"))
+                    if words % 4 or lengths % 2 or long.sum() != h[key + "words"]["shape"][0] * 4 or h[key + "scale"]["shape"][0] != EXPERTS:
+                        raise ValueError(f"{path}: {key}words does not fit its block lengths")
+                    one, each = np.arange(EXPERTS, dtype=np.int64), count // EXPERTS
+                    at += [words + long.cumsum() - long, lengths + one * (each // 512), scale + one * (each // 64)]
+                    sizes += [long, np.full_like(long, each // 512), np.full_like(long, each // 64)]
+                    low, step = field(key + "scale_range", "<f4").tolist()
+                    small[name] = {"code": field(key + "code", "u1").reshape(-1, 31 if good else 225).tolist(), "range": (low, step),
+                                   "kind": field(key + "kind", "u1") if good else np.zeros(EXPERTS, "u1")}  # fmt: skip
+                self.places[layer, head, good] = path, np.stack(at), np.stack(sizes), os.path.getsize(path)
+                self.small[layer, head, good] = small
+        return [path, os.path.getsize(path), os.stat(path).st_mtime_ns, hashlib.sha256(raw).hexdigest()[:16]]
+
+    # ------------------------------------------------------------------ one step
+    def begin(self, chosen: dict | None) -> None:
+        """chosen: which experts of a (layer, head) are busy. None: the first step, all good."""
+        self.chosen, self.plans = chosen, {}
+
+    def _plan(self, layer: int, head: int, busy) -> tuple:
+        """The reads, and where in the block the fields of every expert start: [part * 3 + words, lengths, scale][expert]."""
+        page, reads, at, places = self.PAGE, [], 0, np.zeros((2 * 3, EXPERTS), dtype=np.int64)
+        for good in (0, 1):
+            who = np.flatnonzero(busy if good else ~busy)
+            if not who.size:
+                continue
+            path, starts, sizes, whole = self.places[layer, head, good]
+            a, b = starts[:, who].ravel(), (starts + sizes)[:, who].ravel()
+            order = np.argsort(a, kind="stable")
+            first, last = a[order] // page * page, -(-b[order] // page) * page
+            new = np.ones(first.size, bool)
+            new[1:] = first[1:] > last[:-1] + self.NEAR
+            run = np.cumsum(new) - 1
+            begins = first[new]
+            ends = last[np.append(np.flatnonzero(new)[1:] - 1, first.size - 1)]
+            put = at + np.append(0, np.cumsum(ends - begins)[:-1])
+            where = np.empty(a.size, dtype=np.int64)
+            where[order] = a[order] - begins[run] + put[run]
+            places[:, who] = where.reshape(6, -1)
+            reads += [Read(path, o, min(e, whole) - o, p) for o, e, p in zip(begins.tolist(), ends.tolist(), put.tolist())]
+            at += int((ends - begins).sum())
+        return reads, places, at
+
+    def plan(self, layer: int, head: int) -> tuple:
+        got = self.plans.get((layer, head))
+        if got is None:
+            busy = np.ones(EXPERTS, bool) if self.chosen is None else self.chosen[layer, head]
+            reads, places, size = self._plan(layer, head, busy)
+            if size + 64 > self.unit_bytes:
+                raise ValueError(f"layer {layer}, head {head} needs {size} bytes, there is room for {self.unit_bytes}")
+            got = self.plans[layer, head] = reads, places, busy
+        return got
+
+    def reads(self, layer: int, unit: int) -> list[Read]:
+        return self.plan(layer, unit)[0]
+
+    def heads(self, layer: int, unit: int, block) -> list[tuple[int, tuple]]:
+        _, places, busy = self.plan(layer, unit)
+        return [(unit, (places, busy, self.small[layer, unit, 0], self.small[layer, unit, 1], block))]
+
+    def layer_bytes(self, layer: int) -> int:
+        """What the first step reads. Later ones read less, see [experts] in the log."""
+        return sum(sum(r.length for r in self._plan(layer, h, np.ones(EXPERTS, bool))[0]) for h in range(HEADS))
+
+    def identity(self) -> dict:
+        return {"checkpoint": self.checkpoint, "profile": self.profile, "codec": self.codec}

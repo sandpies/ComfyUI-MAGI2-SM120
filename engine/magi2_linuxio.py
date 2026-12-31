@@ -86,6 +86,16 @@ def read_unbuffered_overlapped(path: str, file_offset: int, payload_bytes: int, 
     return payload_bytes
 
 
+def read_many(pieces: list, chunk_bytes: int = 8 << 20, qd: int = 32) -> None:
+    """[(path, offset, length, memory)], offsets and memory on a page. Several at a time, over all files."""
+    waiting = []
+    with ThreadPoolExecutor(min(qd, max(1, len(pieces))), "magi2-many") as pool:
+        for path, offset, length, to in pieces:
+            waiting.append(pool.submit(read_unbuffered_overlapped, path, offset, length, to, chunk_bytes, 2))
+    for w in waiting:
+        w.result()
+
+
 def _number(path: str) -> int | None:
     try:
         with open(path) as f:

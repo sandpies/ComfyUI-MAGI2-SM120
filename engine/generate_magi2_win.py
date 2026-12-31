@@ -44,7 +44,7 @@ from safetensors import safe_open
 
 import any_attention
 import flash_kernels
-from expert_files import MmqFiles, Nvfp4Files, PackedFiles
+from expert_files import MmqFiles, Nvfp4Files, PackedFiles, PairedFiles
 from expert_stream import ExpertStream, MemoryPlan
 from dense_stream import DenseStream
 from experts import Experts, identity
@@ -565,6 +565,8 @@ def _expert_fields(layer: int):
 
 def expert_files(folder: str = ""):
     """The NVFP4 experts next to the rest of the model, or the packed or MAGI-MQ files in this folder (MAGI-MQ also in several: split by ;)."""
+    if os.path.isfile(os.path.join(folder.strip(), PairedFiles.NOTE)):
+        return PairedFiles(folder.strip())
     if os.path.isfile(os.path.join(folder.strip(), "experts_L02.safetensors")):
         return PackedFiles(folder.strip())
     if folder.strip():
@@ -884,7 +886,7 @@ class StreamingMagi2Win:
     def _start_experts(self) -> None:
         used = sum(t.numel() * t.element_size() for t in self.vram_cache.values())
         self.experts.stream.fill(self._spare - used)
-        self.experts.start()
+        self.experts.start(self.step_idx == 0)
 
     @torch.no_grad()
     def _step(self, x, text, coords, modality, time_features, valid):
@@ -1107,7 +1109,7 @@ class StreamingMagi2Win:
                 moe_end = torch.cuda.Event(enable_timing=True)
                 moe_begin.record(comp_stream)
 
-                self.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, routed_h, self.moe_chunk)
+                self.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, routed_h, self.moe_chunk, sizes[1])
                 moe_end.record(comp_stream)
                 moe_events.append((moe_begin, moe_end))
 
