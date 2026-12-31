@@ -1,0 +1,343 @@
+{
+ "last_node_id": 7,
+ "last_link_id": 7,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "Magi2SM120OmniEncode",
+   "pos": [
+    400,
+    250
+   ],
+   "size": [
+    560,
+    640
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "cond",
+     "type": "MAGI2_COND",
+     "links": [
+      2
+     ]
+    },
+    {
+     "name": "full_prompt",
+     "type": "STRING",
+     "links": null
+    }
+   ],
+   "title": "2 · References & prompt",
+   "properties": {
+    "Node name for S&R": "Magi2SM120OmniEncode"
+   },
+   "widgets_values": [
+    "[]",
+    "CINEMATOGRAPHY\n\nFive-second cinematic portrait, 85mm lens, shallow depth of field, soft diffused studio lighting.\n\nPERFORMANCE\n\n0.0-2.5s\nThe subject looks into the camera with a calm expression, then tilts their head and smiles warmly.\n\n2.5-5.0s\nSubtle laugh and natural shoulder movement with soft ambient studio audio.",
+    "",
+    "",
+    "",
+    "auto"
+   ],
+   "color": "#3d2d5c",
+   "bgcolor": "#241b36"
+  },
+  {
+   "id": 2,
+   "type": "Magi2SM120Loader",
+   "pos": [
+    40,
+    250
+   ],
+   "size": [
+    320,
+    350
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "engine",
+     "type": "MAGI2_ENGINE",
+     "links": [
+      1
+     ]
+    }
+   ],
+   "title": "1 · Model",
+   "properties": {
+    "Node name for S&R": "Magi2SM120Loader"
+   },
+   "widgets_values": [
+    "",
+    "",
+    0.15,
+    0,
+    16384,
+    32768,
+    "",
+    "auto",
+    "",
+    1.0,
+    0.25,
+    3.0,
+    1280,
+    "auto"
+   ],
+   "color": "#233c50",
+   "bgcolor": "#182836"
+  },
+  {
+   "id": 3,
+   "type": "Magi2SM120Sampler",
+   "pos": [
+    1000,
+    250
+   ],
+   "size": [
+    340,
+    480
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "engine",
+     "type": "MAGI2_ENGINE",
+     "link": 1
+    },
+    {
+     "name": "cond",
+     "type": "MAGI2_COND",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "name": "images",
+     "type": "IMAGE",
+     "links": [
+      3
+     ]
+    },
+    {
+     "name": "audio",
+     "type": "AUDIO",
+     "links": [
+      4
+     ]
+    },
+    {
+     "name": "fps",
+     "type": "FLOAT",
+     "links": [
+      5
+     ]
+    },
+    {
+     "name": "mp4_path",
+     "type": "STRING",
+     "links": null
+    }
+   ],
+   "title": "3 · One pass, 16 steps",
+   "properties": {
+    "Node name for S&R": "Magi2SM120Sampler"
+   },
+   "widgets_values": [
+    "540p",
+    "16:9",
+    5.0,
+    12.5,
+    16,
+    42,
+    "fixed",
+    0.065,
+    0.115,
+    1,
+    "",
+    "Wan 2.2 (full)",
+    "Off",
+    true
+   ],
+   "color": "#5c3f1c",
+   "bgcolor": "#33240f"
+  },
+  {
+   "id": 4,
+   "type": "CreateVideo",
+   "pos": [
+    1380,
+    250
+   ],
+   "size": [
+    420,
+    160
+   ],
+   "flags": {},
+   "order": 4,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "images",
+     "type": "IMAGE",
+     "link": 3
+    },
+    {
+     "name": "audio",
+     "type": "AUDIO",
+     "link": 4
+    },
+    {
+     "name": "fps",
+     "type": "FLOAT",
+     "link": 5,
+     "widget": {
+      "name": "fps"
+     }
+    }
+   ],
+   "outputs": [
+    {
+     "name": "VIDEO",
+     "type": "VIDEO",
+     "links": [
+      6
+     ]
+    }
+   ],
+   "title": "4 · Picture + sound",
+   "properties": {
+    "Node name for S&R": "CreateVideo"
+   },
+   "widgets_values": [
+    12.5,
+    "auto"
+   ],
+   "color": "#1e4b36",
+   "bgcolor": "#132c20"
+  },
+  {
+   "id": 5,
+   "type": "SaveVideo",
+   "pos": [
+    1380,
+    510
+   ],
+   "size": [
+    420,
+    430
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "video",
+     "type": "VIDEO",
+     "link": 6
+    }
+   ],
+   "outputs": [],
+   "title": "5 · Your video",
+   "properties": {
+    "Node name for S&R": "SaveVideo"
+   },
+   "widgets_values": [
+    "video/magi2",
+    "auto",
+    "auto"
+   ],
+   "color": "#1e4b36",
+   "bgcolor": "#132c20"
+  },
+  {
+   "id": 6,
+   "type": "Note",
+   "pos": [
+    40,
+    40
+   ],
+   "size": [
+    1760,
+    150
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "How it works",
+   "properties": {
+    "Node name for S&R": "Note"
+   },
+   "widgets_values": [
+    "1. Drop pictures, videos or sounds on the board. They become ref_1, ref_2, ... Pick what each one is for.\n2. Write your idea. Enhance turns it into a full MAGI-2 prompt with the language model in the Writer line. The # headings belong there.\n3. Queue. 5 seconds, 540p, 12.5 fps. For more, set resolution to 720p and fps to 25 on the sampler, and the same fps on node 4.\n4. Turbo: add the LoRA node between Model and Sampler, set steps to 6."
+   ],
+   "color": "#2f3338",
+   "bgcolor": "#1d2024"
+  }
+ ],
+ "links": [
+  [
+   1,
+   2,
+   0,
+   3,
+   0,
+   "MAGI2_ENGINE"
+  ],
+  [
+   2,
+   1,
+   0,
+   3,
+   1,
+   "MAGI2_COND"
+  ],
+  [
+   3,
+   3,
+   0,
+   4,
+   0,
+   "IMAGE"
+  ],
+  [
+   4,
+   3,
+   1,
+   4,
+   1,
+   "AUDIO"
+  ],
+  [
+   5,
+   3,
+   2,
+   4,
+   2,
+   "FLOAT"
+  ],
+  [
+   6,
+   4,
+   0,
+   5,
+   0,
+   "VIDEO"
+  ]
+ ],
+ "groups": [],
+ "config": {},
+ "extra": {},
+ "version": 0.4,
+ "id": "309ff923-f5ac-4c73-ad48-da282a5a73ba"
+}

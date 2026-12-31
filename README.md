@@ -85,10 +85,11 @@ Small and big are the Tied Experts. They are on [Hugging Face](https://huggingfa
 
 | File | What it does |
 | --- | --- |
+| `magi2_one_pass.json` | **Start here.** All steps at full size: 540p, 12.5 fps, 16 steps of which 10 are computed |
 | `magi2_two_stage_720p.json` | 8 small steps, enlarge, 4 steps at 720p |
 | `magi2_drafts_720p.json` | Several small drafts; you pick one and only that is finished |
 
-The turbo LoRA is not included and is switched off in both. For it, use the plain **Sampler** with 6 steps and the **LoRA** node.
+The turbo LoRA is not included and is off in the last two. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first one and set 6 steps.
 
 ## Nodes
 
@@ -125,7 +126,7 @@ The writer uses a single directly connected sampler when available and defaults 
 magi2_ckpt/
   base/            the FP8 pack and small files (NVFP4: also model-00001 ... model-00037)
   experts/small/   or experts/big/: experts_L02 ... experts_L37
-  text_encoder/    Qwen3.5-27B
+  text_encoder/    Qwen3.5-27B; text_encoder_fp8/ or text_encoder_4bit/ for the smaller ones
   vae/  turbo_vae/  ear_vae/
   loras/           optional
 ```
