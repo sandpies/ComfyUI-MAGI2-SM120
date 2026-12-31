@@ -100,10 +100,9 @@ Mini, small and big are the Tied Experts. They are on [Hugging Face](https://hug
 | File | What it does |
 | --- | --- |
 | `magi2_one_pass.json` | **Start here.** All steps at full size: 540p, 12.5 fps, 16 steps of which 10 are computed |
-| `magi2_two_stage_720p.json` | 8 small steps, enlarge, 4 steps at 720p |
-| `magi2_drafts_720p.json` | Several small drafts; you pick one and only that is finished |
+| `magi2_drafts_720p.json` | For trying out ideas: several small drafts, you pick one and only that is finished at 720p. Faster, but softer than one pass, with quieter sound |
 
-The turbo LoRA is not included and is off in the last two. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first one and set 6 steps.
+The turbo LoRA is not included. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first workflow and set 6 steps.
 
 ## Nodes
 
@@ -114,7 +113,7 @@ The turbo LoRA is not included and is off in the last two. To use it, put the **
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
-| **Two-Stage Sampler** | Small steps first, then full size |
+| **Two-Stage Sampler** | Small steps first, then full size. Kept so that older workflows still open; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
 
@@ -130,7 +129,7 @@ The writer uses a single directly connected sampler when available and defaults 
 
 ## Good to know
 
-- **Two-stage** is a little softer than all steps at full size, and its sound is quieter. `full_steps` 6 gives more detail.
+- **Drafts** are finished in 4 steps at full size, so the film is softer than one pass, its sound is quieter, and fast movement can smear. `full_steps` 6 gives more detail.
 - **Text encoder:** the setup offers the original (56 GB), FP8 (31 GB) and 4-bit (18 GB). You can have several; **Text encoder** at the top of the prompt node shows which ones you have and switches. The same prompt and seed give a slightly different take with each.
 - **Long films:** up to 30 seconds in one go. 30 seconds at `1280x720` and 25 fps ran on an RTX 5090 with 64 GB of RAM (43 minutes for 6 turbo steps). Smaller cards: try 12.5 fps or `896x512` first.
 - **A reference picture with the same shape as the film** (a 3:4 photo for a 3:4 film) used to show up as its first frame. The pack now places it on another canvas by itself.
