@@ -27,7 +27,7 @@ from aiohttp import web
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, omni_refs, tooltips
+from . import drafts, omni_refs, scribe, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -603,6 +603,21 @@ class Magi2SM120OmniEncode:
 async def _check_route(request):
     data = await request.json()
     return web.json_response(_check_model(data.get("c_root"), data.get("d_root"), data.get("drives"), data.get("ssds"), data.get("experts")))
+
+
+@PromptServer.instance.routes.post("/magi2_sm120/suggest")
+async def _suggest_route(request):
+    try:
+        if request.content_type != "application/json":
+            raise ValueError("Expected JSON.")
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Expected a prompt and reference board.")
+        return web.json_response({"text": await scribe.suggest(data)})
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except (TypeError, RecursionError):
+        return web.json_response({"error": "Check the prompt and reference board."}, status=400)
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/compose")

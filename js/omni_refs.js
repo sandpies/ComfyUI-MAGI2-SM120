@@ -14,6 +14,14 @@ const WORDS = { image: ["picture", "pictures"], video: ["video", "videos"], audi
 const CSS = `
 .m2r{display:flex;flex-direction:column;height:100%;box-sizing:border-box;font:12px/1.35 Inter,system-ui,sans-serif;color:#dcd8e8;
   background:#17141f;border:1px solid #3a3350;border-radius:8px;overflow:hidden}
+.m2r.m2r-review{width:min(620px,86vw);height:min(530px,78vh);padding:18px;gap:12px;box-shadow:0 20px 80px #0009;font-size:14px}
+.m2r-review::backdrop{background:#080611ad}
+.m2r-review textarea{flex:1;min-height:0;resize:none;background:#100e17;color:#e5e1ef;border:1px solid #514171;border-radius:6px;padding:14px;font:13px/1.55 ui-monospace,Consolas,monospace}
+.m2r-review span{font-size:12px;color:#bcb4cf}
+.m2r-review footer{display:flex;justify-content:flex-end;gap:8px}
+.m2r-review button{padding:6px 15px}
+.m2r-notice{padding:16px;display:grid;place-items:center;gap:12px;text-align:center;overflow:auto}
+.m2r button:disabled{opacity:.55;cursor:wait}
 .m2r.over{border-color:#a78bfa;background:#1f1a2e}
 .m2r-head{display:flex;align-items:center;gap:6px;height:${HEAD}px;flex:none;padding:0 6px 0 10px;box-sizing:border-box;border-bottom:1px solid #2b2540}
 .m2r-info{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#a49dbb}
@@ -71,12 +79,15 @@ function makeBoard(node, inputName, inputData) {
     const root = el("div", "m2r");
     const info = el("span", "m2r-info");
     const look = el("button", "", { textContent: "Final prompt", title: "See exactly what the model will be sent" });
-    const add = el("button", "main", { textContent: "+ Add files" });
+    let pending = null, previous = null;
+    const enhance = el("button", "main", { textContent: "Enhance" });
+    const undo = el("button", "", { textContent: "Undo", hidden: true });
+    const add = el("button", "", { textContent: "+ Add files" });
     const picker = el("input", "", { type: "file", multiple: true, accept: "image/*,video/*,audio/*,.mkv" });
     picker.style.display = "none";
     const body = el("div");
     body.style.cssText = "flex:1;min-height:0;display:flex;flex-direction:column";
-    root.append(el("div", "m2r-head", {}, info, look, add), body, picker);
+    root.append(el("div", "m2r-head", {}, info, look, add, undo, enhance), body, picker);
 
     const promptWidget = () => node.widgets?.find((w) => w.name === "prompt");
     const columns = () => Math.max(1, Math.floor((node.size[0] - 30 - GAP) / (TILE_W - 12 + GAP)));
@@ -86,13 +97,20 @@ function makeBoard(node, inputName, inputData) {
         return HEAD + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
     };
 
-    function mentions() {
-        const found = String(promptWidget()?.value ?? "").match(/\bref_(\d+|\?)/g) || [];
+    function unknown(value) {
+        const found = String(value).match(/\bref_(\d+|\?)/g) || [];
         return [...new Set(found)].filter((m) => { const n = m.slice(4); return n === "?" || +n < 1 || +n > refs.length; });
     }
 
     function status() {
-        const wrong = mentions();
+        const prompt = promptWidget()?.value || "";
+        const wrong = unknown(prompt);
+        const json = prompt.trimStart().startsWith("{");
+        enhance.textContent = pending ? "Working…" : json ? "Format JSON" : "Enhance";
+        enhance.title = json ? "Format locally without a writer" : "Use the local writer with text, roles and notes only";
+        enhance.disabled = Boolean(pending || busy || showing !== null || node.inputs?.some(i => i.name === "prompt" && i.link != null));
+        undo.hidden = !pending && !(previous && previous.after === prompt && previous.refs === JSON.stringify(refs));
+        undo.textContent = pending ? "Cancel" : "Undo";
         const count = ["image", "video", "audio"].map((k) => [refs.filter((r) => r.kind === k).length, k]).filter(([n]) => n)
             .map(([n, k]) => `${n} ${WORDS[k][n === 1 ? 0 : 1]}`).join(", ");
         const text = busy || problem || (wrong.length ? `Prompt mentions ${wrong.join(", ")}: not on the board` : count || "No references yet");
@@ -214,6 +232,108 @@ function makeBoard(node, inputName, inputData) {
         status();
     }
 
+    function settings() {
+        // Only trust a single directly connected sampler with literal widget values.
+        const targets = new Set();
+        for (const out of node.outputs || []) {
+            for (const id of out.links || []) {
+                const target = node.graph?.getNodeById(node.graph.links?.[id]?.target_id);
+                if (target?.widgets?.some(w => w.name === "seconds")) targets.add(target);
+            }
+        }
+        const sampler = targets.size === 1 ? [...targets][0] : null;
+        const get = name => sampler?.inputs?.some(i => i.name === name && i.link != null)
+            ? undefined : sampler?.widgets?.find(w => w.name === name)?.value;
+        const literal = get("seconds");
+        const brief = String(promptWidget()?.value || "");
+        const duration = brief.match(/^\s*(\d+(?:\.\d+)?)\s*-?\s*(?:s|sec|seconds?)\b/i)
+            || brief.match(/\b(\d+(?:\.\d+)?)\s*-?\s*(?:s|sec|seconds?)\s+(?:clip|video|film|animation|sequence)\b/i);
+        const seconds = duration ? Number(duration[1]) : literal ?? 5;
+        return { seconds, aspect_ratio: get("aspect_ratio") ?? "16:9", literal };
+    }
+
+    function writePrompt(text) {
+        const w = promptWidget();
+        w.value = text;
+        w.callback?.(text);
+        problem = "";
+        showing = null;
+        draw();
+        changed();
+    }
+
+    function review(text, snapshot, formatting) {
+        const cancel = el("button", "", { textContent: "Cancel" });
+        const apply = el("button", "main", { textContent: "Use prompt" });
+        const area = el("textarea", "", { value: text, spellcheck: false, ariaLabel: "Suggested prompt" });
+        const title = formatting ? "Formatted prompt" : `Suggested prompt · ${snapshot.seconds}s · ${snapshot.aspect_ratio}`;
+        const note = el("span", "", { textContent: refs.length ? "The board adds reference roles at encode time." : "Edit before applying." });
+        if (!formatting && snapshot.literal !== undefined && snapshot.literal !== snapshot.seconds) {
+            note.textContent = `Your brief requests ${snapshot.seconds}s. The sampler is set to ${snapshot.literal}s and will stay unchanged.`;
+        }
+        const dialog = el("dialog", "m2r m2r-review", {},
+            el("strong", "", { textContent: title }), area, note, el("footer", "", {}, cancel, apply));
+        dialog.onclose = () => dialog.remove();
+        function dismiss() { dialog.close(); dialog.remove(); }
+        cancel.onclick = dismiss;
+        apply.onclick = () => {
+            if (!area.value.trim()) return;
+            if (snapshot.prompt !== promptWidget()?.value || snapshot.refs !== JSON.stringify(refs)
+                || (!formatting && JSON.stringify(settings()) !== snapshot.settings)) {
+                dismiss();
+                problem = "Inputs changed. Please try again.";
+                status();
+                return;
+            }
+            const wrong = unknown(area.value);
+            if (wrong.length) { note.textContent = `Missing from the board: ${wrong.join(", ")}`; return; }
+            previous = { before: snapshot.prompt, after: area.value, refs: snapshot.refs };
+            writePrompt(area.value);
+            dismiss();
+        };
+        document.body.append(dialog);
+        dialog.showModal();
+        area.setSelectionRange(0, 0);
+    }
+
+    enhance.onclick = async () => {
+        const prompt = promptWidget()?.value || "";
+        if (!prompt.trim()) { problem = "Write a prompt first."; status(); return; }
+        const formatting = prompt.trimStart().startsWith("{");
+        const snapshot = { prompt, refs: JSON.stringify(refs), settings: JSON.stringify(settings()), ...settings() };
+        const controller = new AbortController();
+        pending = controller;
+        problem = "";
+        status();
+        try {
+            const res = await api.fetchApi("/magi2_sm120/suggest", {
+                method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+                body: JSON.stringify({ prompt, refs, seconds: snapshot.seconds, aspect_ratio: snapshot.aspect_ratio }),
+            });
+            const got = await res.json();
+            if (!res.ok || typeof got.text !== "string") throw new Error(got.error || "The writer did not return a prompt.");
+            if (!controller.signal.aborted && root.isConnected) review(got.text, snapshot, formatting);
+        } catch (e) {
+            if (!controller.signal.aborted) {
+                problem = e.message || "Writer unavailable.";
+                body.replaceChildren(el("div", "m2r-notice", {},
+                    el("span", "", { textContent: problem }),
+                    el("button", "", { textContent: "Back", onclick: () => { problem = ""; draw(); } })));
+            }
+        } finally {
+            pending = null;
+            status();
+        }
+    };
+    undo.onclick = () => {
+        if (pending) { pending.abort(); return; }
+        if (previous && previous.after === promptWidget()?.value && previous.refs === JSON.stringify(refs)) {
+            const original = previous.before;
+            previous = null;
+            writePrompt(original);
+        }
+    };
+
     add.onclick = () => picker.click();
     picker.onchange = () => { addFiles(picker.files); picker.value = ""; };
     look.onclick = async () => {
@@ -240,6 +360,8 @@ function makeBoard(node, inputName, inputData) {
     const widget = node.addDOMWidget(inputName, "MAGI2_REFBOARD", root, {
         getValue: () => JSON.stringify(refs),
         setValue: (v) => {
+            previous = null;
+            pending?.abort();
             try { const got = typeof v === "string" ? JSON.parse(v || "[]") : v; refs = Array.isArray(got) ? got : []; } catch { refs = []; }
             showing = null;
             draw();
@@ -249,7 +371,7 @@ function makeBoard(node, inputName, inputData) {
     });
     setTimeout(() => {
         const w = promptWidget(), box = w?.inputEl || w?.element;
-        box?.addEventListener?.("input", status);
+        box?.addEventListener?.("input", () => { problem = ""; status(); });
         status();
     }, 0);
     draw();

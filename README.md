@@ -103,6 +103,14 @@ The turbo LoRA is not included and is switched off in both. For it, use the plai
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
 
+### Optional prompt enhancement
+
+On **Omni Prompt + References**, click **Enhance** to preview an editable MAGI-2 caption. **Use prompt** applies it. **Undo** restores the original until you edit it. Queueing never calls the writer. Paste a SandAI T2V or I2V caption JSON object to use **Format JSON** offline.
+
+For plain text, run a local OpenAI-compatible chat server with JSON mode at `http://127.0.0.1:1234/v1`. Set `MAGI2_SCRIBE_URL` for another loopback API base, `MAGI2_SCRIBE_MODEL` if the server lists multiple models, and `MAGI2_SCRIBE_KEY` if required. Set these before starting ComfyUI. The writer receives the brief, timing, aspect ratio and reference roles, notes and sound settings. Media stays on the board.
+
+The writer uses a single directly connected sampler when available and defaults to 5 seconds and 16:9. Start with `30s` to specify a duration up to 30 seconds. This sets the caption timeline only. Check your sampler's own duration limit before rendering.
+
 ## Good to know
 
 - **Two-stage** is a little softer than all steps at full size, and its sound is quieter. `full_steps` 6 gives more detail.
