@@ -29,7 +29,9 @@ Return only a JSON object of this form:
 "camera":"camera move, its direction and speed","doing":[{"person":1,"body":"posture, hands and movement from start to end","face":"eyes and expression"}],
 "sound":"one sound that belongs to this action","lines":[{"person":1,"text":"the exact words","delivery":"voice and tone","start_seconds":3.4,"end_seconds":4.4}],"end_seconds":2.5}]}
 Beats are parts of time in order, 2 to 4 seconds each: a clip of 5 seconds has two, or three when the brief has three steps. At most ten.
-A new step of the brief is a new beat: walking up is one, turning and speaking is the next. Every beat has its numeric end_seconds, the last one is the clip duration.
+A new step of the brief is a new beat: walking up is one, stopping and speaking is the next.
+Keep track of where the body faces. Whoever already comes toward the camera does not turn to it: they stop, or only lift the eyes to
+the lens. Write a turn only if the brief has one, or if the person faced away before, and then slow and small, with the arms close to the body. Every beat has its numeric end_seconds, the last one is the clip duration.
 people lists every person or animal you see once. person is their number in that list, 0 for a voice nobody is seen speaking.
 Spoken or sung words go only into lines, word for word as in the brief, in the beat where they are said. start_seconds and
 end_seconds are clip times: about 0.4 seconds a word, at least 0.8, after the speaker is in place, with the mouth closed before
