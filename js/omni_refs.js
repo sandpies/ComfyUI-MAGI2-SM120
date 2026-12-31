@@ -155,14 +155,51 @@ function makeBoard(node, inputName, inputData) {
         dialog.showModal();
     };
     tellWriter();
-    root.append(el("div", "m2r-head", {}, info, look, add, undo, enhance), writerRow, body, picker);
+
+    // The text encoder reads the finished prompt. The list shows what is installed; the value itself lives in the node's text_encoder field.
+    const readPick = el("select", "m2r-w2"), readRow = el("div", "m2r-writer", { title: "The model that reads your finished prompt, once for every new prompt. Smaller ones need less space on the SSD and give a slightly different take." },
+        el("i"), el("span", "", { textContent: "Text encoder" }), readPick);
+    let encoders = null, askedEncoders = 0;
+    const readWidget = () => node.widgets?.find((w) => w.name === "text_encoder");
+    const label = (id) => { const e = encoders?.found.find((x) => x.id === id); return id[0].toUpperCase() + id.slice(1) + (!e ? "" : e.state === "ok" ? ` · ${e.gb} GB` : e.state === "missing" ? " · not installed" : " · not complete"); };
+    function showEncoder() {
+        const w = readWidget();
+        if (!w) return;
+        w.hidden = true;
+        w.options = { ...w.options, hidden: true };
+        const folder = node.widgets.find((x) => x.name === "text_encoder_dir")?.value?.trim(), linked = node.inputs?.some((i) => i.name === "text_encoder" && i.link != null);
+        const ok = (id) => !encoders || encoders.found.find((x) => x.id === id)?.state === "ok";
+        const auto = encoders ? (encoders.auto ? `Auto: ${label(encoders.auto)}` : "None installed: run the setup") : "Auto";
+        if (folder || linked) readPick.replaceChildren(el("option", "", { value: w.value, textContent: folder ? `Your folder: ${folder}` : "Set by a wire" }));
+        else readPick.replaceChildren(el("option", "", { value: "auto", textContent: auto }), ...(w.options.values || []).filter((v) => v !== "auto").map((v) => el("option", "", { value: v, textContent: label(v), disabled: !ok(v) && v !== w.value })));
+        readPick.value = w.value;
+        readPick.disabled = Boolean(folder || linked);
+        const fine = folder || linked || (w.value === "auto" ? encoders?.auto : ok(w.value));
+        readRow.classList.toggle("ok", Boolean(encoders && fine));
+        readRow.classList.toggle("bad", Boolean(encoders && !fine));
+    }
+    async function findEncoders() {
+        askedEncoders = Date.now();
+        const loader = (node.graph?._nodes || node.graph?.nodes || []).find((n) => n.comfyClass === "Magi2SM120Loader");
+        try {
+            const res = await api.fetchApi("/magi2_sm120/encoders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ c_root: loader?.widgets?.find((w) => w.name === "c_root")?.value || "" }) });
+            if (res.ok) encoders = await res.json();
+        } catch { /* the list still works, without sizes */ }
+        showEncoder();
+    }
+    readPick.onchange = () => { const w = readWidget(); w.value = readPick.value; w.callback?.(w.value); showEncoder(); changed(); };
+    root.addEventListener("pointerenter", () => { if (document.activeElement === readPick) return; if (Date.now() - askedEncoders > 20000) findEncoders(); else showEncoder(); });
+    const configured = node.onConfigure;
+    node.onConfigure = function (...a) { const r = configured?.apply(this, a); showEncoder(); setTimeout(findEncoders, 0); return r; };
+    setTimeout(findEncoders, 0);
+    root.append(el("div", "m2r-head", {}, info, look, add, undo, enhance), writerRow, readRow, body, picker);
 
     const promptWidget = () => node.widgets?.find((w) => w.name === "prompt");
     const columns = () => Math.max(1, Math.floor((node.size[0] - 30 - GAP) / (TILE_W - 12 + GAP)));
     const height = () => {
-        if (!refs.length) return HEAD + WRITER_H + EMPTY_H + EDGE;
+        if (!refs.length) return HEAD + 2 * WRITER_H + EMPTY_H + EDGE;
         const rows = Math.min(MAX_ROWS, Math.ceil(refs.length / columns()));
-        return HEAD + WRITER_H + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
+        return HEAD + 2 * WRITER_H + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
     };
 
     function unknown(value) {

@@ -675,6 +675,18 @@ async def _check_route(request):
     return web.json_response(_check_model(data.get("c_root"), data.get("d_root"), data.get("drives"), data.get("ssds"), data.get("experts")))
 
 
+@PromptServer.instance.routes.post("/magi2_sm120/encoders")
+async def _encoders_route(request):
+    """The text encoders in the model folder, for the list on the prompt node."""
+    root, found = _folders(str((await request.json()).get("c_root") or ""))[0], []
+    for name in text_stream.FOLDERS:
+        folder = text_stream.folder_of(root, name)
+        missing = text_stream.files_missing(folder)
+        size = sum(e.stat().st_size for e in os.scandir(folder) if e.name.endswith(".safetensors")) if missing == 0 else 0
+        found.append({"id": name, "state": "ok" if missing == 0 else "missing" if missing < 0 else "incomplete", "gb": round(size / 1e9)})
+    return web.json_response({"found": found, "auto": next((e["id"] for e in found if e["state"] == "ok"), "")})
+
+
 def _room_for_the_writer():
     """One at a time on the graphics card: the writer waits for a render, and the idle video model lets go."""
     if PromptServer.instance.prompt_queue.get_tasks_remaining():
