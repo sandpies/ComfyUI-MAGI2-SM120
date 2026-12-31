@@ -194,6 +194,7 @@ class EngineHandle:
         self.settings, self.lora = settings, lora
 
     def ready(self, tokens: int = 0):
+        scribe.free_card()
         engine = _engine_for(self.settings, tokens)
         if _ENGINE_CACHE["lora_sig"] != self.lora:
             # Unmerged on purpose: packed FP8 values have separate scales, an in-place merge loses the delta.
@@ -402,6 +403,7 @@ def _encode_groups(
         print(f"[magi2-node] Cond cache HIT: {cache_file}", flush=True)
         return torch.load(cache_file, map_location="cpu")
 
+    scribe.free_card()
     _release_engine()  # both models at once do not fit in 64 GB
     with _without_docstring_noise():
         import transformers.models.qwen3_vl.video_processing_qwen3_vl  # noqa: F401
@@ -605,6 +607,15 @@ async def _check_route(request):
     return web.json_response(_check_model(data.get("c_root"), data.get("d_root"), data.get("drives"), data.get("ssds"), data.get("experts")))
 
 
+def _room_for_the_writer():
+    """One at a time on the graphics card: the writer waits for a render, and the idle video model lets go."""
+    if PromptServer.instance.prompt_queue.get_tasks_remaining():
+        raise ValueError("A render is running and needs the graphics card. Enhance again when it is done.")
+    _release_engine()
+    comfy.model_management.unload_all_models()
+    comfy.model_management.soft_empty_cache()
+
+
 @PromptServer.instance.routes.post("/magi2_sm120/suggest")
 async def _suggest_route(request):
     try:
@@ -613,7 +624,7 @@ async def _suggest_route(request):
         data = await request.json()
         if not isinstance(data, dict):
             raise ValueError("Expected a prompt and reference board.")
-        return web.json_response({"text": await scribe.suggest(data)})
+        return web.json_response(await scribe.suggest(data, _room_for_the_writer))
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
     except (TypeError, RecursionError):

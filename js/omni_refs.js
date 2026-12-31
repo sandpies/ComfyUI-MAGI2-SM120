@@ -262,7 +262,7 @@ function makeBoard(node, inputName, inputData) {
         changed();
     }
 
-    function review(text, snapshot, formatting) {
+    function review(text, snapshot, formatting, word) {
         const cancel = el("button", "", { textContent: "Cancel" });
         const apply = el("button", "main", { textContent: "Use prompt" });
         const area = el("textarea", "", { value: text, spellcheck: false, ariaLabel: "Suggested prompt" });
@@ -271,6 +271,7 @@ function makeBoard(node, inputName, inputData) {
         if (!formatting && snapshot.literal !== undefined && snapshot.literal !== snapshot.seconds) {
             note.textContent = `Your brief requests ${snapshot.seconds}s. The sampler is set to ${snapshot.literal}s and will stay unchanged.`;
         }
+        if (word) note.textContent = word;
         const dialog = el("dialog", "m2r m2r-review", {},
             el("strong", "", { textContent: title }), area, note, el("footer", "", {}, cancel, apply));
         dialog.onclose = () => dialog.remove();
@@ -312,7 +313,7 @@ function makeBoard(node, inputName, inputData) {
             });
             const got = await res.json();
             if (!res.ok || typeof got.text !== "string") throw new Error(got.error || "The writer did not return a prompt.");
-            if (!controller.signal.aborted && root.isConnected) review(got.text, snapshot, formatting);
+            if (!controller.signal.aborted && root.isConnected) review(got.text, snapshot, formatting, got.note);
         } catch (e) {
             if (!controller.signal.aborted) {
                 problem = e.message || "Writer unavailable.";
