@@ -37,11 +37,12 @@ def plan(first: str, second: str) -> list[tuple[str, str]]:
     return jobs
 
 
-def room(first: str, second: str, experts: str = "nvfp4") -> None:
+def room(first: str, second: str, experts: str = "nvfp4", linked: float = 0) -> None:
+    """linked: GB in the first folder's drive that found files save."""
     need = {first: PACKED[experts][1]} if experts in PACKED else {first: FIRST, second: SECOND} if second else {first: ONE}
     for root, gb in need.items():
         os.makedirs(root, exist_ok=True)
-        have = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs) / 1e9
+        have = (linked if root == first else 0) + sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs) / 1e9
         free = shutil.disk_usage(root).free / 1e9
         if free + have < gb:
             raise SystemExit(f"{root} needs about {gb - have:.0f} GB more, but only {free:.0f} GB is free there.")
@@ -69,6 +70,67 @@ def reuse(folders: list[str], first: str, jobs: list[tuple[str, str]]) -> None:
                 for name in files:
                     src = os.path.join(folder, name)
                     copy_known(src, os.path.join(first, os.path.relpath(src, old)))
+
+
+def comfy_folders() -> list[str]:
+    """Where this ComfyUI keeps its models: its own folder and what extra_model_paths.yaml names."""
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    found = [os.path.join(root, "models")]
+    try:
+        import yaml
+
+        with open(os.path.join(root, "extra_model_paths.yaml"), encoding="utf-8") as f:
+            for part in (yaml.safe_load(f) or {}).values():
+                base = os.path.join(root, os.path.expandvars(os.path.expanduser(str(part.get("base_path", "")))))
+                found += [os.path.join(base, line.strip()) for kind, lines in part.items() if kind not in ("base_path", "is_default") for line in str(lines).splitlines() if line.strip()]
+    except (OSError, ImportError, AttributeError, ValueError):
+        pass
+    except Exception as e:  # a broken yaml file: the setup goes on without it
+        print(f"extra_model_paths.yaml could not be read ({type(e).__name__}).")
+    return [f for f in dict.fromkeys(map(os.path.normpath, found)) if os.path.isdir(f)]
+
+
+def find_files(folders: list[str]) -> dict[tuple[str, int], str]:
+    """(name, size) -> path of the large files in these folders."""
+    found = {}
+    for top in folders:
+        for folder, _, files in os.walk(top):
+            for name in files:
+                path = os.path.join(folder, name)
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    continue
+                if size > 50_000_000:
+                    found.setdefault((name, size), path)
+    return found
+
+
+def saved(first: str, found: dict) -> float:
+    """GB that need no room: files the setup would fetch, found on the drive of the first folder."""
+    big = [("Wan2.2_VAE.pth", 2818839170)] + [k for k in found if k[0].startswith("model.safetensors-") and k[0].endswith("-of-00011.safetensors")]
+    here = lambda p: os.path.splitdrive(os.path.abspath(p))[0].lower()
+    return sum(size for name, size in set(big) if (name, size) in found and os.name == "nt" and here(found[name, size]) == here(first) and not os.path.exists(os.path.join(first, "vae" if name.endswith(".pth") else "text_encoder", name))) / 1e9
+
+
+def take_found(repo: str, dest: str, found: dict, only: str = "") -> None:
+    """Files of this repo that are already on the PC. On the same drive they take no extra room. The download that
+    follows compares their checksums and fetches a file anew if it is another one; the one found is never changed."""
+    from huggingface_hub import HfApi
+
+    if not found:
+        return
+    for item in HfApi().model_info(repo, files_metadata=True).siblings:
+        name, size, dst = item.rfilename, item.size, os.path.join(dest, item.rfilename)
+        src = found.get((os.path.basename(name), size))
+        if (only and name != only) or not src or os.path.exists(dst) or os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
+            continue
+        print(f"Already on this PC: {src}")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:  # another drive
+            copy_known(src, dst)
 
 
 def fetch_packed(name: str, folder: str, size: str) -> None:
@@ -110,10 +172,15 @@ def main() -> None:
 
     packed = args.experts in PACKED
     second = "" if packed else second
-    room(first, second, args.experts)
+    found = find_files(comfy_folders())
+    room(first, second, args.experts, saved(first, found))
     jobs = [(n, d) for n, d in plan(first, "") if n in META and n != MAIN] if packed else plan(first, second)
     reuse([p.strip() for p in args.copy_from.split(";") if p.strip()], first, jobs)
     at = lambda name: os.path.join(first, name)
+    take_found("sand-ai/MAGI-2-TurboVAED", at("turbo_vae"), found)
+    take_found("Wan-AI/Wan2.2-TI2V-5B", at("vae"), found, "Wan2.2_VAE.pth")
+    take_found("earlab/EAR_VAE", at("ear_vae"), found, "pretrained_weight/ear_vae_44k.pyt")
+    take_found("Qwen/Qwen3.5-27B", at("text_encoder"), found)
     snapshot_download("sand-ai/MAGI-2-TurboVAED", local_dir=at("turbo_vae"))
     hf_hub_download("Wan-AI/Wan2.2-TI2V-5B", "Wan2.2_VAE.pth", local_dir=at("vae"))
     hf_hub_download("earlab/EAR_VAE", "pretrained_weight/ear_vae_44k.pyt", local_dir=at("ear_vae"))
