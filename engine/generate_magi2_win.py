@@ -352,11 +352,17 @@ def _distance(now, before) -> float:
     return (apart / size.clamp_min(1e-6)).item()
 
 
+def blocks_to_see(blocks: int, always: int, keep: float) -> int:
+    """How many blocks each block looks at. ``always``: references, sound and text, which everybody sees. The share is of the film
+    itself and comes on top: taken out of one budget, a reference and a long prompt left a short film 2 blocks of itself, and its rows broke."""
+    return blocks if keep >= 0.999 else min(blocks, always + max(2, int(round((blocks - always) * keep))))
+
+
 def chunked_attn_sinks_sage(q, k, v, sinks, valid, keep_frac, tail_keep_blocks=8, out=None):
     blk = 64
     nb = (valid + blk - 1) // blk
     s_pad = nb * blk
-    k_sel = nb if keep_frac >= 0.999 else min(nb, max(tail_keep_blocks + 2, int(round(nb * keep_frac))))
+    k_sel = blocks_to_see(nb, tail_keep_blocks, keep_frac)
     pad = s_pad - valid
     # A zero key still contributes to softmax. Exclude padding from both the
     # K/V statistics and the denominator used for learned attention sinks.

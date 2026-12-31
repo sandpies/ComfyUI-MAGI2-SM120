@@ -139,7 +139,7 @@ def _attention(film, m, g, inv_perm, sinks, valid, keep_frac, tail_keep):
     HD, S, blk = g.HD, film.S, 64
     nb = (valid + blk - 1) // blk
     full = nb * blk
-    k_sel = nb if keep_frac >= 0.999 else min(nb, max(tail_keep + 2, int(round(nb * keep_frac))))
+    k_sel = g.blocks_to_see(nb, tail_keep, keep_frac)
     counts = None
     if full > valid:
         counts = torch.full((nb,), blk, device=m.device, dtype=torch.int32)
