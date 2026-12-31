@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 PAGE = 4096
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.pread64.restype, _libc.pread64.argtypes = ctypes.c_ssize_t, [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
-_pool = None
+_pool = ThreadPoolExecutor(16, "magi2-read")  # threads start when they are needed
 
 
 def query_sector_size(path: str) -> int:
@@ -51,9 +51,6 @@ def _piece(fd: int, at: int, ask: int, to: int, need: int) -> None:
 
 
 def _read(path: str, flags: int, offset: int, length: int, dst: int, chunk: int, qd: int) -> None:
-    global _pool
-    if _pool is None:
-        _pool = ThreadPoolExecutor(16, "magi2-read")
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | flags)
     whole, waiting = (length + PAGE - 1) // PAGE * PAGE, []
     try:
