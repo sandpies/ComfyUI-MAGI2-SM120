@@ -18,9 +18,11 @@ _TYPES = {"U8": torch.uint8, "U16": torch.uint16, "U32": torch.uint32, "F32": to
 THREADS = 128
 _SOURCE = r"""
 // Two things make this fast: the table lies in the memory of the compute unit, and 32 threads write their values out side by side.
-extern "C" __global__ void unpack(const unsigned int* words, const unsigned int* start, const unsigned long long* table, unsigned long long* out, const float* factor, int blocks) {
+extern "C" __global__ void unpack(const unsigned int* words, const unsigned int* start, const unsigned long long* table, unsigned long long* out, const float* factor, int blocks, const unsigned char* kind, int groups) {
   __shared__ unsigned long long T[4096], S[16 * 128];
-  for (int q = threadIdx.x; q < 4096; q += blockDim.x) T[q] = table[q];
+  // 128 blocks belong to one expert, and an expert has one code
+  const unsigned long long* from = table + (size_t)kind[blockIdx.x / groups] * 4096;
+  for (int q = threadIdx.x; q < 4096; q += blockDim.x) T[q] = from[q];
   __syncthreads();
   int b = blockIdx.x * blockDim.x + threadIdx.x;
   if (b >= blocks) return;
@@ -301,20 +303,25 @@ class Experts8:
         self.hidden_scale = torch.empty((self.blocks, TILE, INNER // 256), dtype=torch.float32, device=device)
         self.each = torch.empty((piece * ROUTES, WIDTH), dtype=torch.bfloat16, device=device)
         self.steps = torch.arange(256, device=device, dtype=torch.float32)
+        self.one_kind = torch.zeros(EXPERTS, dtype=torch.uint8, device=device)
 
     def weights(self, fields: dict, block: torch.Tensor) -> list[torch.Tensor]:
         """One head: gate|up and a scale for each row, down and a scale for each row. Still rotated; the inputs are rotated to match."""
         f, out = {name: block[at : at + size].view(_TYPES[kind]).view(shape) for name, (at, size, kind, shape) in fields.items()}, []
         for n, w in self.room.items():
             size, blocks = f[f"{n}.lengths"].to(torch.int64), w.numel() // SPAN
-            code = f[f"{n}.code"].tolist()
-            if bytes(code) not in self.tables:
-                self.tables[bytes(code)] = table(code).to(self.device)
-            most = max(abs(i - 15) for i, bits in enumerate(code) if bits) or 1  # the largest value this head uses
+            code = f[f"{n}.code"].view(-1, 31).tolist()  # one for the whole head, or one for each step size
+            key = b"".join(map(bytes, code))
+            if key not in self.tables:
+                most = [max(abs(i - 15) for i, bits in enumerate(c) if bits) or 1 for c in code]  # the largest value a code has
+                self.tables[key] = (torch.stack([table(c) for c in code]).to(self.device), torch.tensor(most, device=self.device, dtype=torch.float32))
+            tables, most = self.tables[key]
+            kind = f.get(f"{n}.kind", self.one_kind).contiguous()  # which code an expert has
+            most = most[kind.int()].repeat_interleave(w.shape[1])[:, None]
             low, step = f[f"{n}.scale_range"]
             scale = torch.exp2(low + step * self.steps)[f[f"{n}.scale"].int()].view(EXPERTS * w.shape[1], -1)
             top = scale.amax(1, keepdim=True)
-            _run("unpack", (blocks + THREADS - 1) // THREADS, THREADS, [f[f"{n}.words"], (size.cumsum(0) - size).to(torch.uint32), self.tables[bytes(code)], w, (scale / top * (127 / most)).contiguous(), blocks])
+            _run("unpack", (blocks + THREADS - 1) // THREADS, THREADS, [f[f"{n}.words"], (size.cumsum(0) - size).to(torch.uint32), tables, w, (scale / top * (127 / most)).contiguous(), blocks, kind, blocks // THREADS // EXPERTS])
             out += [w, (top * (most / 127)).view(-1)]
         return out
 
