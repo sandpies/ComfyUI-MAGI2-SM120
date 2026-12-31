@@ -96,7 +96,7 @@ def show_pc(drives: list[dict]) -> None:
         gpu = ""
     print(f"  Graphics card: {gpu or 'no NVIDIA card found'}")
     if gpu and "RTX 50" not in gpu:
-        print("    Choose small or big: the NVFP4 experts only run on the RTX 50 series.")
+        print("    Choose small, mini or big: the NVFP4 experts only run on the RTX 50 series.")
     ram = ctypes.c_ulonglong(0)
     if not WINDOWS:
         import magi2_linuxio
@@ -148,10 +148,11 @@ def ask_folder(question: str, drives: list[dict], need: int, used: str = "", sav
 
 def choose_experts() -> str:
     print("\nWhich expert weights?")
-    print(f"  1 = small: about {download_models.PACKED['small'][1]} GB in all, the least to read in every step")
-    print(f"  2 = big:   about {download_models.PACKED['big'][1]} GB in all, closer to the original")
-    print(f"  3 = NVFP4: about {download_models.ONE} GB in all, can be split over two SSDs")
-    return {"1": "small", "2": "big", "3": "nvfp4"}[ask("1, 2 or 3", ("1", "2", "3"), "1")]
+    print(f"  1 = small: about {download_models.PACKED['small'][1]} GB in all, 133 GB to read in every step. Start with this one")
+    print(f"  2 = mini:  about {download_models.PACKED['mini'][1]} GB in all, 94 GB to read in every step: for a slow SSD with room to spare")
+    print(f"  3 = big:   about {download_models.PACKED['big'][1]} GB in all, closer to the original")
+    print(f"  4 = NVFP4: about {download_models.ONE} GB in all, can be split over two SSDs")
+    return {"1": "small", "2": "mini", "3": "big", "4": "nvfp4"}[ask("1, 2, 3 or 4", ("1", "2", "3", "4"), "1")]
 
 
 def choose_encoder() -> str:

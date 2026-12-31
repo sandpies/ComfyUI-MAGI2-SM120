@@ -220,7 +220,7 @@ class PackedFiles:
             for head in range(HEADS):
                 self.head[layer, head] = self._places(h, head, 8 + n, path, about["format"] == self.BY_USE)
         if len(steps) > 1:
-            raise ValueError(f"Layers of different sizes in {folder}: steps {sorted(steps)}")
+            raise ValueError(f"Expert files of different versions or sizes in {folder}. Run the setup again; it replaces the old ones.")
         self.profile = f"packed_{steps.pop()}".replace(" ", "_").replace(",", "")
         self.unit_bytes = max(size for _, _, size in self.head.values())
 

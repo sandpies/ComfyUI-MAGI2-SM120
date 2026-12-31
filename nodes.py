@@ -362,7 +362,7 @@ class Magi2SM120Loader(v3.ComfyNode):
                 v3.Float.Input("vram_cache_gib", default=3.0, min=0.0, max=12.0, step=0.5, advanced=True, optional=True),
                 v3.Int.Input("bounce_mib", default=1280, min=0, max=2048, step=128, advanced=True, optional=True),
                 v3.Combo.Input("ssds", options=list(model_check.SSDS), default="auto", optional=True),
-                v3.Combo.Input("experts", options=_expert_choices(), default=_expert_default(), tooltip="Which expert weights to use. The setup puts the packed ones in experts, next to the base folder: they are smaller, so every step is faster. MAGI-MQ goes in mmq, each quant in its own folder.", optional=True),
+                v3.Combo.Input("experts", options=_expert_choices(), default=_expert_default(), tooltip="Which expert weights to use. The setup puts the packed ones in experts, next to the base folder: they are smaller, so every step is faster. mini reads the least, but takes more space than small. MAGI-MQ goes in mmq, each quant in its own folder.", optional=True),
                 v3.Float.Input("experts_in_ram", default=-1.0, min=-1.0, max=256.0, step=1.0, advanced=True, tooltip="GiB of experts that stay in RAM and are not read from the SSD again. -1: what is free, minus 12 GiB. The film stays the same, only faster.", optional=True),
                 v3.Float.Input("experts_in_vram", default=-1.0, min=-1.0, max=64.0, step=0.5, advanced=True, tooltip="GiB of experts that stay on the card. -1: all that the film leaves free. The film stays the same, only faster.", optional=True),
             ],

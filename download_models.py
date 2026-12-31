@@ -22,7 +22,7 @@ EXTRAS = ("text_encoder", "text_encoder_fp8", "text_encoder_4bit", "vae", "turbo
 ONE, FIRST, SECOND = 385, 270, 120  # GB, with the 24 GB FP8 pack
 MAIN = "model-00001-of-00037.safetensors"  # everything but the experts, 37 GB. With packed experts only the FP8 pack made from it stays.
 PACKED_REPO = "sandpies/ComfyUI-MAGI2-Tied-Experts"
-PACKED = {"small": ("tied_experts/small", 218), "big": ("tied_experts/big", 268)}  # name in <folder>/experts -> (folder in the repo, GB for everything)
+PACKED = {"small": ("tied_experts_v2/small", 218), "mini": ("tied_experts_v2/mini", 280), "big": ("tied_experts_v2/big", 268)}  # name in <folder>/experts -> (folder in the repo, GB for everything)
 
 
 # --text-encoder -> (folder, repo, its weights if they are one file, GB less than the original)
@@ -31,7 +31,10 @@ ENCODERS = {"original": ("text_encoder", "Qwen/Qwen3.5-27B", "", 0), "fp8": ("te
 
 
 def packed_plan(first: str, size: str) -> list[tuple[str, str]]:
-    return [(f"experts_L{n:02d}.safetensors", os.path.join(first, "experts", size)) for n in range(2, 38)]
+    files = [f"experts_L{n:02d}.safetensors" for n in range(2, 38)]
+    if size == "mini":  # every expert twice: a rough copy, and a good one in its own folder
+        files = ["paired.json", *files, *(f"good/{n}" for n in files)]
+    return [(n, os.path.join(first, "experts", size)) for n in files]
 
 
 def plan(first: str, second: str) -> list[tuple[str, str]]:
@@ -139,14 +142,21 @@ def take_found(repo: str, dest: str, found: dict, only: str = "") -> None:
             copy_known(src, dst)
 
 
+def first_version(path: str) -> bool:
+    """An expert file from before 2027: one step size for all experts. It still works, but the new ones of the same size are closer to the original."""
+    with open(path, "rb") as f:
+        return b"canonical codes up to 12 bits\"" in f.read(1 << 20)
+
+
 def fetch_packed(name: str, folder: str, size: str) -> None:
-    """One file of our experts. A stopped download goes on where it was."""
+    """One file of our experts. A stopped download goes on where it was. A file of the first version is replaced."""
     from huggingface_hub import hf_hub_download
 
-    if os.path.isfile(os.path.join(folder, name)):
+    if os.path.isfile(os.path.join(folder, name)) and (name.endswith(".json") or not first_version(os.path.join(folder, name))):
         return
     tmp = os.path.join(folder, ".part")
     got = hf_hub_download(PACKED_REPO, f"{PACKED[size][0]}/{name}", local_dir=tmp)
+    os.makedirs(os.path.dirname(os.path.join(folder, name)), exist_ok=True)
     os.replace(got, os.path.join(folder, name))
 
 
@@ -171,7 +181,7 @@ def main() -> None:
     ap.add_argument("--second-dir", default=pack_paths.CHECKPOINT_2, help='a folder on a second SSD, or "none"')
     ap.add_argument("--copy-from", default="", help="folders that already hold model files, separated by ;")
     ap.add_argument("--turbo-lora", action="store_true", help="also fetch Alissonerdx's DMD2 LoRA")
-    ap.add_argument("--experts", default="nvfp4", choices=["nvfp4", *PACKED], help="small or big: our packed experts, one SSD, far less to read")
+    ap.add_argument("--experts", default="nvfp4", choices=["nvfp4", *PACKED], help="small, mini or big: our packed experts, one SSD, far less to read")
     ap.add_argument("--text-encoder", default="original", choices=list(ENCODERS), help="original 56 GB, fp8 31 GB (both Qwen's own), 4bit 18 GB (Alissonerdx's for ComfyUI)")
     args = ap.parse_args()
     first, second = args.dir, "" if args.second_dir.strip().lower() == "none" else args.second_dir

@@ -55,7 +55,11 @@ def folder_of(root: str, choice: str = "auto") -> str:
 
 
 def packed_missing(folder: str) -> list[int]:
-    return [n for n in LAYERS if not os.path.isfile(os.path.join(folder, f"experts_L{n:02d}.safetensors"))]
+    folders = [folder]
+    if os.path.isfile(note := os.path.join(folder, "paired.json")):  # mini: every expert twice, the good copy in a folder of its own
+        with open(note, encoding="utf-8") as f:
+            folders.append(os.path.normpath(os.path.join(folder, json.load(f)["good"])))
+    return [n for n in LAYERS if not all(os.path.isfile(os.path.join(d, f"experts_L{n:02d}.safetensors")) for d in folders)]
 
 
 def check(first: str, second: str = "", drives: str = "", ssds: str = "auto", other: str = "", experts: str = "") -> dict:
