@@ -2,7 +2,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
-const TILE_W = 148, TILE_H = 196, GAP = 8, HEAD = 34, EMPTY_H = 150, MAX_ROWS = 3;
+const TILE_W = 148, TILE_H = 196, GAP = 8, HEAD = 34, WRITER_H = 30, EMPTY_H = 150, MAX_ROWS = 3;
 const EDGE = 20; // the classic canvas keeps 10 px free above and below a widget
 const EXT = {
     image: /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i,
@@ -26,6 +26,11 @@ const CSS = `
 .m2r-head{display:flex;align-items:center;gap:6px;height:${HEAD}px;flex:none;padding:0 6px 0 10px;box-sizing:border-box;border-bottom:1px solid #2b2540}
 .m2r-info{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#a49dbb}
 .m2r-info.bad{color:#ff9c8f}
+.m2r-writer{display:flex;align-items:center;gap:7px;height:${WRITER_H}px;flex:none;padding:0 6px 0 10px;box-sizing:border-box;border-bottom:1px solid #2b2540;color:#a49dbb}
+.m2r-writer i{width:7px;height:7px;flex:none;border-radius:50%;background:#6b6480}.m2r-writer.ok i{background:#4fc78e}.m2r-writer.bad i{background:#ff9c8f}
+.m2r-writer select{min-width:0;height:22px;font:inherit;color:#e6e1f5;background:#17141f;border:1px solid #352d4e;border-radius:5px;padding:0 5px;text-overflow:ellipsis}.m2r-w1{flex:2}.m2r-w2{flex:3}.m2r-writer.bad .m2r-w2{color:#ff9c8f}
+.m2r.m2r-setup{height:auto;width:min(520px,86vw)}.m2r-field{display:flex;align-items:center;gap:10px}.m2r-field b{width:70px;font-weight:600}
+.m2r-field input{flex:1;font:inherit;color:#e6e1f5;background:#100e17;border:1px solid #514171;border-radius:6px;padding:7px 9px}.m2r-field input:disabled{opacity:.5}
 .m2r button{font:inherit;color:#e6e1f5;background:#2c2542;border:1px solid #463b68;border-radius:6px;padding:3px 9px;cursor:pointer}
 .m2r button:hover{background:#3b3159}
 .m2r button.main{background:#6d4fd0;border-color:#8468e0;color:#fff}
@@ -87,14 +92,77 @@ function makeBoard(node, inputName, inputData) {
     picker.style.display = "none";
     const body = el("div");
     body.style.cssText = "flex:1;min-height:0;display:flex;flex-direction:column";
-    root.append(el("div", "m2r-head", {}, info, look, add, undo, enhance), body, picker);
+    // The writer behind Enhance, as in HTC: who, which model, and the address and key behind the cog. What is shown is what is used.
+    const TOLD = "The language model that writes for Enhance. Pictures are never sent to it, only your text, roles and notes.";
+    const whoPick = el("select", "m2r-w1", { title: TOLD }), modelPick = el("select", "m2r-w2", { title: "The model that writes" });
+    const cog = el("button", "", { textContent: "⚙", title: "Address, API key and test" });
+    const writerRow = el("div", "m2r-writer", {}, el("i"), el("span", "", { textContent: "Writer" }), whoPick, modelPick, cog);
+    let writer = null, asked = 0;
+    const same = (m) => m.model === writer.model && (writer.writer !== "auto" || m.base === writer.base);
+    function showWriter() {
+        whoPick.replaceChildren(...writer.choices.map((c) => el("option", "", { value: c.id, textContent: c.name })));
+        whoPick.value = writer.writer;
+        const list = writer.models.some(same) || !writer.model ? writer.models : [{ base: writer.url, model: writer.model }, ...writer.models];
+        const text = (m) => (writer.writer === "auto" ? `${m.model} · ${new URL(m.base).host}` : m.model);
+        modelPick.replaceChildren(...(list.some(same) ? [] : [el("option", "", { value: "-1", textContent: writer.problem || "Pick a model" })]),
+            ...list.map((m, i) => el("option", "", { value: String(i), textContent: text(m) })));
+        modelPick.value = String(list.findIndex(same));
+        modelPick.disabled = !list.length;
+        modelPick.onchange = () => { const m = list[+modelPick.value]; if (m) tellWriter({ model: m.model, base: m.base }); };
+        writerRow.title = writer.problem || (writer.online ? "Online: your text is sent to this service." : "Runs on this PC");
+        writerRow.classList.toggle("ok", !writer.problem);
+        writerRow.classList.toggle("bad", Boolean(writer.problem));
+    }
+    async function tellWriter(patch) {
+        asked = Date.now();
+        let got;
+        try {
+            const res = await api.fetchApi("/magi2_sm120/writer", patch
+                ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) } : undefined);
+            got = res.status === 404 ? { error: "Restart ComfyUI: this page is newer than the running nodes." } : await res.json();
+        } catch { got = { error: "ComfyUI does not answer." }; }
+        if (got.error) { modelPick.replaceChildren(el("option", "", { textContent: got.error })); writerRow.classList.add("bad"); return got; }
+        writer = got;
+        showWriter();
+        return got;
+    }
+    whoPick.onchange = () => tellWriter({ writer: whoPick.value });
+    root.addEventListener("pointerenter", () => { if (Date.now() - asked > 20000 && ![whoPick, modelPick].includes(document.activeElement)) tellWriter(); });
+    cog.onclick = () => {
+        if (!writer) return;
+        const auto = writer.writer === "auto", name = writer.choices.find((c) => c.id === writer.writer).name;
+        const url = el("input", "", { value: writer.url, placeholder: "http://127.0.0.1:1234/v1", disabled: auto, spellcheck: false });
+        const key = el("input", "", { type: "password", autocomplete: "off", disabled: auto, placeholder: writer.key_set ? "saved; type a new one to replace it" : "only if the writer asks for one" });
+        const said = el("span", "", { textContent: auto ? "It looks for writers on this PC by itself. For an address or a key, choose a writer by name first." : "" });
+        const close = el("button", "", { textContent: "Close" }), forget = el("button", "", { textContent: "Forget key", hidden: !writer.key_set }), save = el("button", "main", { textContent: auto ? "Look again" : "Save and test" });
+        const row = (label, field) => el("label", "m2r-field", {}, el("b", "", { textContent: label }), field);
+        const dialog = el("dialog", "m2r m2r-review m2r-setup", {}, el("strong", "", { textContent: `Writer for Enhance: ${name}` }), row("Address", url), row("API key", key), said,
+            el("span", "", { textContent: "The key stays on this PC, in ComfyUI's user folder. It is never shown again and never saved in a workflow or a video. A new address needs its key again." }),
+            el("footer", "", {}, close, forget, save));
+        const send = async (patch) => {
+            save.disabled = true;
+            said.textContent = "Testing…";
+            const got = await tellWriter(patch);
+            save.disabled = false;
+            said.textContent = got.error || got.problem || `Works. ${got.models.length} model${got.models.length === 1 ? "" : "s"}${got.model ? `, using ${got.model}` : ""}.`;
+            if (!got.error) { url.value = got.url; key.value = ""; forget.hidden = !got.key_set; key.placeholder = got.key_set ? "saved; type a new one to replace it" : "only if the writer asks for one"; }
+        };
+        save.onclick = () => send(auto ? undefined : { url: url.value, ...(key.value ? { key: key.value } : {}) });
+        forget.onclick = () => send({ key: "" });
+        close.onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+    };
+    tellWriter();
+    root.append(el("div", "m2r-head", {}, info, look, add, undo, enhance), writerRow, body, picker);
 
     const promptWidget = () => node.widgets?.find((w) => w.name === "prompt");
     const columns = () => Math.max(1, Math.floor((node.size[0] - 30 - GAP) / (TILE_W - 12 + GAP)));
     const height = () => {
-        if (!refs.length) return HEAD + EMPTY_H + EDGE;
+        if (!refs.length) return HEAD + WRITER_H + EMPTY_H + EDGE;
         const rows = Math.min(MAX_ROWS, Math.ceil(refs.length / columns()));
-        return HEAD + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
+        return HEAD + WRITER_H + GAP + rows * (TILE_H + GAP) + 2 + EDGE;
     };
 
     function unknown(value) {
@@ -107,7 +175,7 @@ function makeBoard(node, inputName, inputData) {
         const wrong = unknown(prompt);
         const json = prompt.trimStart().startsWith("{");
         enhance.textContent = pending ? "Working…" : json ? "Format JSON" : "Enhance";
-        enhance.title = json ? "Format locally without a writer" : "Use the local writer with text, roles and notes only";
+        enhance.title = json ? "Format locally without a writer" : "The writer named below turns your idea into a full MAGI-2 prompt. You see it before it is used.";
         enhance.disabled = Boolean(pending || busy || showing !== null || node.inputs?.some(i => i.name === "prompt" && i.link != null));
         undo.hidden = !pending && !(previous && previous.after === prompt && previous.refs === JSON.stringify(refs));
         undo.textContent = pending ? "Cancel" : "Undo";
@@ -262,11 +330,11 @@ function makeBoard(node, inputName, inputData) {
         changed();
     }
 
-    function review(text, snapshot, formatting, word) {
+    function review(text, snapshot, formatting, word, writer) {
         const cancel = el("button", "", { textContent: "Cancel" });
         const apply = el("button", "main", { textContent: "Use prompt" });
         const area = el("textarea", "", { value: text, spellcheck: false, ariaLabel: "Suggested prompt" });
-        const title = formatting ? "Formatted prompt" : `Suggested prompt · ${snapshot.seconds}s · ${snapshot.aspect_ratio}`;
+        const title = formatting ? "Formatted prompt" : `Suggested prompt · ${snapshot.seconds}s · ${snapshot.aspect_ratio}${writer ? ` · by ${writer.model}` : ""}`;
         const note = el("span", "", { textContent: refs.length ? "The board adds reference roles at encode time." : "Edit before applying." });
         if (!formatting && snapshot.literal !== undefined && snapshot.literal !== snapshot.seconds) {
             note.textContent = `Your brief requests ${snapshot.seconds}s. The sampler is set to ${snapshot.literal}s and will stay unchanged.`;
@@ -313,7 +381,7 @@ function makeBoard(node, inputName, inputData) {
             });
             const got = await res.json();
             if (!res.ok || typeof got.text !== "string") throw new Error(got.error || "The writer did not return a prompt.");
-            if (!controller.signal.aborted && root.isConnected) review(got.text, snapshot, formatting, got.note);
+            if (!controller.signal.aborted && root.isConnected) review(got.text, snapshot, formatting, got.note, writer);
         } catch (e) {
             if (!controller.signal.aborted) {
                 problem = e.message || "Writer unavailable.";

@@ -625,6 +625,26 @@ def _room_for_the_writer():
     comfy.model_management.soft_empty_cache()
 
 
+scribe.SETTINGS = os.path.join(folder_paths.get_user_directory(), "__magi2", "writer.json")  # ComfyUI serves no folder that begins with __
+
+
+@PromptServer.instance.routes.get("/magi2_sm120/writer")
+async def _writer_route(request):
+    return web.json_response(await scribe.state())
+
+
+@PromptServer.instance.routes.post("/magi2_sm120/writer")
+async def _choose_writer_route(request):
+    try:
+        data = await request.json() if request.content_type == "application/json" else None
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON.")
+        scribe.choose(data)
+        return web.json_response(await scribe.state())
+    except (ValueError, OSError) as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
 @PromptServer.instance.routes.post("/magi2_sm120/suggest")
 async def _suggest_route(request):
     try:
