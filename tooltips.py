@@ -39,7 +39,7 @@ FIELDS = {
     # samplers
     "resolution": "720p is 1280 x 720 in 16:9. 540p is quicker and needs less memory. In 16:9 it is 896 x 512.",
     "aspect_ratio": "Shape of the video. 9:16 is upright, for phones.",
-    "seconds": "Length of the video. Longer means slower steps and more GPU memory; 5 is the tested length.",
+    "seconds": "Length of the video. Longer means slower steps. What does not fit on the card goes through it in slices from your RAM; 5 is the usual length.",
     "fps": "Frames per second. 25 is smooth, 12.5 is about twice as light.",
     "seed": "Same seed and same settings = same video. A new seed gives a new take, and the prompt is not read again.",
     "steps": "16 without a LoRA. With the turbo LoRA: 6, or 8 for the sharpest result. Never 4 at 720p: moving edges get ghosts.",

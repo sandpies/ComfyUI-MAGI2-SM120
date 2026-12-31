@@ -19,9 +19,12 @@ import flash_kernels
 import fp8_dense
 import triton_mhc
 import triton_rope_gate
+import win_vram
 
 ROWS = 16384  # tokens in a slice
 GIB = 1024**3
+# Bytes a token: the four streams, everything of the ordinary way, and what a film in slices has on the card at once.
+STREAMS, WHOLE, AT_ONCE = 48 * 1024, 96 * 1024, 28 * 1024
 
 
 class Film:
@@ -105,22 +108,30 @@ class Film:
         self.turn = []
 
 
-def needed(m, S: int) -> bool:
+def _card(device="cuda") -> int:
+    win = win_vram.read()
+    whole = torch.cuda.get_device_properties(device).total_memory
+    return min(whole, win["budget"]) if win else whole
+
+
+def needed(S: int) -> bool:
     """Whether the ordinary way, with everything on the card, has no room for this film."""
-    if m.long_films is not None:
-        return m.long_films
-    g = sys.modules[type(m).__module__]
-    win = g.win_vram.read()
-    whole = torch.cuda.get_device_properties(m.device).total_memory
-    if win:
-        whole = min(whole, win["budget"])
-    return S * 2 * (g.HIDDEN * g.NUM_STREAM + sum(g.BLOCK_WIDTHS)) > 0.8 * whole
+    return S * WHOLE > 0.8 * _card()
 
 
-def in_ram(m, S: int) -> int:
+def in_ram(S: int) -> int:
     """Bytes of normal RAM to leave for the film before anything else settles there."""
-    g = sys.modules[type(m).__module__]
-    return S * 2 * g.HIDDEN * g.NUM_STREAM if S and needed(m, S) else 0
+    return S * STREAMS if needed(S) else 0
+
+
+def too_big(S: int, ram: int) -> str:
+    """What this film is short of on a PC with this much RAM, or nothing."""
+    card = S * AT_ONCE + 6 * GIB
+    if needed(S) and card > _card():
+        return f"about {card / GIB:.0f} GB on the graphics card"
+    if in_ram(S) + 14 * GIB > ram:
+        return f"about {(in_ram(S) + 14 * GIB) / GIB:.0f} GB of RAM"
+    return ""
 
 
 def _attention(film, m, g, inv_perm, sinks, valid, keep_frac, tail_keep):

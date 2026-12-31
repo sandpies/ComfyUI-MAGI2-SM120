@@ -648,7 +648,7 @@ class StreamingMagi2Win:
         fp8_bin = os.path.join(C_BASE, "non_exp_fp8.bin")
         want_fp8 = (use_fp8_dense == "on") or (use_fp8_dense == "auto" and os.path.isfile(fp8_meta) and os.path.isfile(fp8_bin))
         plan = MemoryPlan(self.bounce_mib)
-        plan.reserve(long_film.in_ram(self, film_tokens))
+        plan.reserve(long_film.in_ram(film_tokens))
         if want_fp8:
             self.non_exp_slab, self.non_exp, self.fp8_scales = load_non_exp_fp8_single_slab(C_BASE, pin=False, plan=plan)
         else:
@@ -882,7 +882,7 @@ class StreamingMagi2Win:
 
     @torch.no_grad()
     def _step(self, x, text, coords, modality, time_features, valid):
-        if long_film.needed(self, x.shape[0]):
+        if long_film.needed(x.shape[0]) if self.long_films is None else self.long_films:
             return long_film.step(self, x, text, coords, modality, time_features, valid)
         room, area_a, area_b, area_c = self._big_blocks(x.shape[0])
         if not self._vram_cache_built:

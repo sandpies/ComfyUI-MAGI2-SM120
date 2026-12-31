@@ -11,6 +11,7 @@ import tempfile
 import time
 
 import numpy as np
+import psutil
 from PIL import Image
 import torch
 
@@ -143,15 +144,17 @@ def gwin_paths(s: dict) -> None:
     gwin.AUDIO_STATS = os.path.join(gwin.C_BASE, "audio_latent_stats.safetensors")
 
 
-def _engine_for(s: dict):
-    """The shared engine with these loader settings: built when missing or set up differently, else only retuned."""
+def _engine_for(s: dict, tokens: int = 0):
+    """The shared engine with these loader settings: built when missing or set up differently, else only retuned.
+    A film too long for the card lies in RAM: the engine is built around it and keeps less there itself."""
+    in_ram = tokens if gwin.long_film.needed(tokens) else 0
     gwin_paths(s)
     drives = model_check.drive_list(s["c_root"], s["d_root"], s["drives"])
     first_keep = s["first_step_keep"] if s["first_step_keep"] > 0.0 else None
     fp8_ready = all(os.path.isfile(os.path.join(gwin.C_BASE, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
     want_fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if fp8_ready else "off")
     extra = (s["experts"], s["experts_in_ram"], s["experts_in_vram"])
-    cfg = (s["c_root"], s["d_root"], tuple(drives), s["bounce_mib"], want_fp8, *extra)
+    cfg = (s["c_root"], s["d_root"], tuple(drives), s["bounce_mib"], want_fp8, *extra, in_ram)
     if _ENGINE_CACHE["engine"] is None or _ENGINE_CACHE["cfg"] != cfg:
         _release_engine()
         if not s["experts"]:  # other expert files say themselves where they are
@@ -169,6 +172,7 @@ def _engine_for(s: dict):
             expert_folder=extra[0],
             expert_ram_gib=extra[1],
             expert_vram_gib=extra[2],
+            film_tokens=in_ram,
         )
         _ENGINE_CACHE["engine"].check_stop = comfy.model_management.throw_exception_if_processing_interrupted
         _ENGINE_CACHE["cfg"] = cfg
@@ -189,8 +193,8 @@ class EngineHandle:
     def __init__(self, settings: dict, lora=None):
         self.settings, self.lora = settings, lora
 
-    def ready(self):
-        engine = _engine_for(self.settings)
+    def ready(self, tokens: int = 0):
+        engine = _engine_for(self.settings, tokens)
         if _ENGINE_CACHE["lora_sig"] != self.lora:
             # Unmerged on purpose: packed FP8 values have separate scales, an in-place merge loses the delta.
             engine.lora_bank = None
@@ -635,7 +639,7 @@ class Magi2SM120Sampler:
                 "cond": ("MAGI2_COND",),
                 "resolution": (["720p", "540p"], {"default": "720p"}),
                 "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 15.0, "step": 0.5}),
+                "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 30.0, "step": 0.5}),
                 "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
                 "steps": ("INT", {"default": 16, "min": 2, "max": 32}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 2**31 - 1}),
@@ -704,7 +708,7 @@ class Magi2SM120Sampler:
 _SHAPE_INPUTS = {
     "resolution": (["720p", "540p"], {"default": "720p"}),
     "aspect_ratio": (["16:9", "9:16", "4:3", "3:4", "1:1"], {"default": "16:9"}),
-    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 15.0, "step": 0.5}),
+    "seconds": ("FLOAT", {"default": 5.0, "min": 2.0, "max": 30.0, "step": 0.5}),
     "fps": ("FLOAT", {"default": 25.0, "min": 12.5, "max": 25.0, "step": 12.5}),
     "draft_steps": ("INT", {"default": 8, "min": 2, "max": 24}),
     "draft_scale": ("FLOAT", {"default": 0.6, "min": 0.4, "max": 0.85, "step": 0.05}),
@@ -741,7 +745,6 @@ def _look_of(engine: EngineHandle) -> list:
     return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora, experts]
 
 
-MAX_FILM = 280_000  # video tokens of a 12 s film at 25 fps in 720p
 
 
 class _Film:
@@ -756,8 +759,9 @@ class _Film:
         self.w, self.h = SIZES[resolution][aspect_ratio]
         self.T, self.A = latent_lengths(seconds, fps, 4)
         self.H, self.W = self.h // 16, self.w // 16
-        if self.T * self.H * self.W > MAX_FILM:  # full size: better a sentence now than running out of memory in step 1
-            raise ValueError(f"{seconds:g} s at {fps:g} fps in {resolution} is too big for a 32 GB card. Use 12.5 fps, a smaller resolution or a shorter film.")
+        short = gwin.long_film.too_big(self.T * self.H * self.W + self.A, psutil.virtual_memory().total)
+        if short:  # full size: better a sentence now than running out of memory in step 1
+            raise ValueError(f"{seconds:g} s at {fps:g} fps in {resolution} needs {short}. Use 12.5 fps, a smaller resolution or a shorter film.")
         self.dh, self.dw = ts_core.draft_grid(self.H, self.W, draft_scale)
         self.store = _store()
         self.about = [_look_of(engine), drafts.cond_print(cond), self.T, self.A, self.dh, self.dw, float(fps), draft_steps]
@@ -767,10 +771,10 @@ class _Film:
 
     def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset()):
         """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before."""
-        engine = self.handle.ready()
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
+        engine = self.handle.ready(seq.valid)
         engine.step_idx = engine.consec_skips = engine.total_skips = 0
         engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
         engine.cur_v_gen = seq.V
