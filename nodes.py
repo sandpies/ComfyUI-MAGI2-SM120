@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import importlib.metadata
 import io
 import os
 import sys
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -62,6 +64,7 @@ def _build_refs(cond: dict, dev: torch.device) -> References:
 
 # Keep the base weights intact across LoRA changes.
 _ENGINE_CACHE: dict[str, object] = {"engine": None, "lora_sig": None, "cfg": None}
+_WORKER = {"thread": None}  # the thread that renders
 
 
 class _LineFilter(io.TextIOBase):
@@ -144,6 +147,27 @@ def gwin_paths(s: dict) -> None:
     gwin.AUDIO_STATS = os.path.join(gwin.C_BASE, "audio_latent_stats.safetensors")
 
 
+def _unload_too(unload):
+    """ComfyUI knows only its own models. Its unload (the button, the hotkey, after running out of memory) lets the video model go as well."""
+    if hasattr(unload, "magi2_inner"):
+        unload = unload.magi2_inner
+
+    @functools.wraps(unload)
+    def unload_all_models(*args, **kwargs):
+        rendering = PromptServer.instance.prompt_queue.get_tasks_remaining() and threading.get_ident() != _WORKER["thread"]
+        if _ENGINE_CACHE["engine"] is not None and not rendering:  # never from under a running render
+            before = psutil.virtual_memory().available
+            _release_engine()
+            print(f"[magi2-node] The video model let go of {(psutil.virtual_memory().available - before) / 2**30:.1f} GB RAM. It loads again with the next render.", flush=True)
+        return unload(*args, **kwargs)
+
+    unload_all_models.magi2_inner = unload
+    return unload_all_models
+
+
+comfy.model_management.unload_all_models = _unload_too(comfy.model_management.unload_all_models)
+
+
 def _engine_for(s: dict, tokens: int = 0):
     """The shared engine with these loader settings: built when missing or set up differently, else only retuned.
     A film too long for the card lies in RAM: the engine is built around it and keeps less there itself."""
@@ -194,6 +218,7 @@ class EngineHandle:
         self.settings, self.lora = settings, lora
 
     def ready(self, tokens: int = 0):
+        _WORKER["thread"] = threading.get_ident()
         scribe.free_card()
         engine = _engine_for(self.settings, tokens)
         if _ENGINE_CACHE["lora_sig"] != self.lora:

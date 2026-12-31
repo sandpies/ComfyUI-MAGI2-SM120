@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -265,11 +266,22 @@ def free_card():
     base, model, key = _used["base"], _used["model"], _used.get("key")
     _used.clear()
     root = base.parent
-    for url, body in ((root / "unload", {}), (root / "api/v1/models/unload", {"instance_id": model}),
+    patience = time.monotonic() + 15
+
+    def ask(request):
+        while True:  # basalt still calls itself busy for a moment after its last word
+            try:
+                return urllib.request.urlopen(request, timeout=20)
+            except urllib.error.HTTPError as e:
+                if e.code != 409 or time.monotonic() > patience:
+                    raise
+                time.sleep(0.4)
+
+    for url, body in ((root / "v1/unload", {}), (root / "unload", {}), (root / "api/v1/models/unload", {"instance_id": model}),
                       (root / "models/unload", {"model": model}), (root / "api/generate", {"model": model, "keep_alive": 0})):
         request = urllib.request.Request(str(url), json.dumps(body).encode(), {"Content-Type": "application/json", **_headers(key)})
         try:
-            with urllib.request.urlopen(request, timeout=20) as answer:
+            with ask(request) as answer:
                 if answer.status == 200 and "error" not in json.loads(answer.read() or b"{}"):
                     print("[magi2-node] The prompt writer gave the graphics card back", flush=True)
                     return
