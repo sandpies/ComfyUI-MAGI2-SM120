@@ -279,7 +279,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "1. Drop pictures, videos or sounds on the board. They become ref_1, ref_2, ... Pick what each one is for.\n2. Write your idea. Enhance turns it into a full MAGI-2 prompt with the language model in the Writer line. The # headings belong there.\n3. Queue. 5 seconds, 540p, 12.5 fps. For more, set resolution to 720p and fps to 25 on the sampler, and the same fps on node 4.\n4. Turbo: add the LoRA node between Model and Sampler, set steps to 6."
+    "1. Drop pictures, videos or sounds on the board. They become ref_1, ref_2, ... Pick what each one is for.\n2. Write your idea. Enhance turns it into a full MAGI-2 prompt with the language model in the Writer line. With pictures it writes plain sections, without them MAGI-2's own # headings: both are right. Text encoder, below it, reads the finished prompt.\n3. Queue. 5 seconds, 540p, 12.5 fps. For more, set resolution to 720p and fps to 25 on the sampler.\n4. Turbo: add the LoRA node between Model and Sampler, set steps to 6."
    ],
    "color": "#2f3338",
    "bgcolor": "#1d2024"

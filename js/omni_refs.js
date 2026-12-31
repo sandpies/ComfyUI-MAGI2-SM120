@@ -537,7 +537,7 @@ function foldAdvanced(node) {
     const apply = () => {
         const open = Boolean(node.properties.show_advanced);
         for (const w of fields) w.hidden = !open;
-        node.magi2DrawPaths?.();
+        node.magi2DrawPaths?.(false);
         button.label = open ? "Hide advanced settings" : `Show ${fields.length + paths.length} advanced settings`;
     };
     const configured = node.onConfigure;

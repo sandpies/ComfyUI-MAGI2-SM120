@@ -3,7 +3,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
-const ROW = 30;
+const ROW = 30, EDGE = 20; // the classic canvas keeps 10 px free above and below a widget
 // kind: what to look for. always: shown without opening the advanced settings.
 const PATHS = {
     c_root: { kind: "model", label: "Model folder", always: true },
@@ -26,7 +26,7 @@ const CSS = `
 .m2p-row b{width:88px;flex:none;font-weight:500;color:#a49dbb}
 .m2p select{flex:1;min-width:0;height:22px;font:inherit;color:#e6e1f5;background:#17141f;border:1px solid #352d4e;border-radius:5px;padding:0 5px;text-overflow:ellipsis}
 dialog.m2p-look{width:min(620px,88vw);height:min(560px,80vh);padding:14px;gap:10px;background:#1b1726;color:#e6e1f5;border:1px solid #514171;border-radius:10px}
-dialog.m2p-look:not([open]){display:none}dialog.m2p-look::backdrop{background:#0009}
+dialog.m2p-look[open]{display:flex;flex-direction:column;box-sizing:border-box;font:13px/1.3 system-ui,sans-serif}dialog.m2p-look::backdrop{background:#0009}
 .m2p-look strong{font-size:14px}.m2p-look .bar{display:flex;gap:8px}.m2p-look input{flex:1;min-width:0;font:inherit;color:#e6e1f5;background:#100e17;border:1px solid #514171;border-radius:6px;padding:7px 9px}
 .m2p-look button{font:inherit;color:#e6e1f5;background:#2c2542;border:1px solid #463b68;border-radius:6px;padding:5px 11px;cursor:pointer}.m2p-look button:hover{background:#3b3159}
 .m2p-look button.main{background:#6d4fd0;border-color:#8468e0}.m2p-look button:disabled{opacity:.45;cursor:default}
@@ -86,7 +86,7 @@ function pathLists(node) {
     const modelFolder = () => value(node, "c_root") || value((node.graph?._nodes || node.graph?.nodes || []).find((n) => n.comfyClass === "Magi2SM120Loader") || {}, "c_root");
     const short = (p, all) => { const s = p.split(/[\\/]/), n = s.pop(); return FOLDER_KINDS.includes(all.kind) || !n ? p : n; };
 
-    function draw() {
+    function draw(fit = true) {
         let count = 0;
         for (const [name, how] of mine) {
             const w = field(node, name), row = rows[name], pick = row.lastChild, now = value(node, name), wired = node.inputs?.some((i) => i.name === name && i.link != null);
@@ -107,7 +107,7 @@ function pathLists(node) {
         shown = count;
         panel.hidden = !count;
         panel.options = { ...panel.options, hidden: !count };
-        node.setSize([node.size[0], Math.max(node.computeSize()[1], node.size[1] + node.computeSize()[1] - before)]);
+        if (fit) node.setSize([node.size[0], Math.max(node.computeSize()[1], node.size[1] + node.computeSize()[1] - before)]);
         node.graph?.setDirtyCanvas(true, true);
     }
     async function find(again) {
@@ -138,7 +138,7 @@ function pathLists(node) {
         rows[name] = el("div", "m2p-row", { title: field(node, name).tooltip || field(node, name).options?.tooltip || "" }, el("b", "", { textContent: how.label }), pick);
         root.append(rows[name]);
     }
-    const tall = () => shown * ROW + 4;
+    const tall = () => shown * ROW + 2 + EDGE;
     const panel = node.addDOMWidget("paths", "MAGI2_PATHS", root, { serialize: false, getValue: () => "", setValue: () => {}, getMinHeight: tall, getMaxHeight: tall });
     panel.serialize = false;
     node.magi2DrawPaths = draw;
