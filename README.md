@@ -14,7 +14,8 @@ Non-commercial use only, see [License](#license).
 - **Small and big made anew** from the original weights: closer to them, same size and speed
 - **Mini experts:** 94 GB to read per step instead of 133 GB, see [Which experts?](#which-experts)
 - **Faster without turbo:** `more_skips` computes 10 of 16 steps
-- **Films up to 30 seconds** in one go
+- **Films up to 30 seconds** in one go, even at `1280x720` and 25 fps, see [the times](#long-films)
+- **Too big for the card?** The film goes through it in slices instead of running out of memory
 - **32 GB of RAM** is enough with small
 - **Text encoder in three sizes:** 56, 31 or 18 GB
 - **Enhance** turns a short idea into a full caption with a language model on your own PC
@@ -37,7 +38,21 @@ All steps of a whole film with small, without loading and decoding:
 | `896x512`, 12.5 fps | 4 min 7 s | 1 min 55 s |
 | `1280x720`, 25 fps | 5 min 1 s, with `more_skips` | 4 min 51 s |
 
-Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small and mini help. Mini's own times are not measured yet. In long films the card's own work takes longer than the reading, and mini gains little there. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
+Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small and mini help. Mini was only timed in one long film, see below. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
+
+### Long films
+
+Each row is one film with sound, made in one go on the same RTX 5090 with 64 GB of RAM:
+
+| Film | Experts | Steps | Each step | All steps |
+| --- | --- | --- | --- | --- |
+| **30 s, `1280x720`, 25 fps** | small | 6, turbo LoRA | 413 s | 43 min 25 s |
+| 30 s, `896x512`, 12.5 fps | small | 16, 10 of them computed | 53 s | 9 min 15 s |
+| 15 s, `896x512`, 25 fps | mini | 16, 10 of them computed | 58 s | 9 min 41 s |
+
+Loading and decoding come on top; the first step takes longer than the others. The turbo LoRA cost the 30-second `1280x720` film quality: a person showed up twice for a moment. That size has not been run without turbo. The 30-second films used the first small, which reads as much as the new one.
+
+**A film too big for the card goes through it in slices.** The rest waits in RAM (30 GB for the first film above), and the pack switches to this by itself. The result is the same: one step of a 10-second `896x512` film gave identical numbers both ways. In slices it took 11 GB on the card and 24 s instead of 16 s. If a film is too big even for that, the node stops before the first step and says how much memory it needs. Long films have not been run on smaller cards.
 
 ## You need
 
@@ -131,7 +146,7 @@ The writer uses a single directly connected sampler when available and defaults 
 
 - **Drafts** are finished in 4 steps at full size, so the film is softer than one pass, its sound is quieter, and fast movement can smear. `full_steps` 6 gives more detail.
 - **Text encoder:** the setup offers the original (56 GB), FP8 (31 GB) and 4-bit (18 GB). You can have several; **Text encoder** at the top of the prompt node shows which ones you have and switches. The same prompt and seed give a slightly different take with each.
-- **Long films:** up to 30 seconds in one go. 30 seconds at `1280x720` and 25 fps ran on an RTX 5090 with 64 GB of RAM (43 minutes for 6 turbo steps). Smaller cards: try 12.5 fps or `896x512` first.
+- **Long films:** up to 30 seconds in one go, see [the times](#long-films). Smaller cards: try 12.5 fps or `896x512` first.
 - **A reference picture with the same shape as the film** (a 3:4 photo for a 3:4 film) used to show up as its first frame. The pack now places it on another canvas by itself.
 - **Nothing is drawn twice:** drafts and finished steps stay in `output/magi2_drafts`. Delete that folder to get the space back.
 - **Cancel** works within a step.
