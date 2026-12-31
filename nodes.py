@@ -425,7 +425,7 @@ def _encode_groups(
                 position_ids=positions,
                 attention_mask=inputs["attention_mask"],
                 use_cache=False,
-                output_hidden_states=[FEATURE_LAYER + 1],  # what comes out of that layer: number 0 is what goes into the first. New transformers keep only what is asked for
+                output_hidden_states=[FEATURE_LAYER, FEATURE_LAYER + 1],  # the same layer: transformers up to 5.22 counts from 0, 5.24 and newer from 1
             )
             feat = res.hidden_states[-3][0, prompt_start:].to(device="cpu", dtype=torch.bfloat16)
     finally:
