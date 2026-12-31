@@ -290,8 +290,10 @@ def _expert_choices(c_root: str = "") -> list[str]:
 
 
 def _expert_default() -> str:
-    """NVFP4 if its files are there, else the first other choice."""
+    """Small if it is there: half the reading, so half the time a step. Then NVFP4 if its files are there, else the first other choice."""
     choices, base = _expert_choices(), os.path.join(pack_paths.CHECKPOINT or "", "base", "model-00002-of-00037.safetensors")
+    if "small" in choices:
+        return "small"
     return NVFP4 if len(choices) == 1 or os.path.isfile(base) else choices[1]
 
 
