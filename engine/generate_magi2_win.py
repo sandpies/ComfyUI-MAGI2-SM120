@@ -50,6 +50,7 @@ from dense_stream import DenseStream
 from experts import Experts, identity
 import win_vram
 import fp8_dense
+import long_film
 import magi2_winio as wio
 import prompt_cache_key as pck
 from sage_quant import quantize_sage_kv_sm120, quantize_sage_q_sm120
@@ -612,6 +613,7 @@ class StreamingMagi2Win:
         expert_folder: str = "",
         expert_ram_gib: float = -1.0,  # below 0: as much as is free
         expert_vram_gib: float = -1.0,
+        film_tokens: int = 0,  # of the longest film to come: a long one lies in RAM
     ):
         self.device = device
         self.keep_frac_late = keep_frac_late
@@ -630,6 +632,7 @@ class StreamingMagi2Win:
         self.lora_bank: RuntimeLoraBank | None = None
         self._vram_cache_built = False
         self._big = None
+        self._film, self.long_films = None, None  # long_films: True or False forces the way, None picks it by size
         self.step_idx = 0
         self.prev_l1_vid = None
         self.prev_l1_aud = None
@@ -645,6 +648,7 @@ class StreamingMagi2Win:
         fp8_bin = os.path.join(C_BASE, "non_exp_fp8.bin")
         want_fp8 = (use_fp8_dense == "on") or (use_fp8_dense == "auto" and os.path.isfile(fp8_meta) and os.path.isfile(fp8_bin))
         plan = MemoryPlan(self.bounce_mib)
+        plan.reserve(long_film.in_ram(self, film_tokens))
         if want_fp8:
             self.non_exp_slab, self.non_exp, self.fp8_scales = load_non_exp_fp8_single_slab(C_BASE, pin=False, plan=plan)
         else:
@@ -674,6 +678,9 @@ class StreamingMagi2Win:
         self.experts.stream.forget()
         self._vram_cache_built = False
         self._big = None
+        if self._film is not None:
+            self._film.close()
+            self._film = None
 
     def _big_blocks(self, S: int):
         """The step's four large blocks, kept for all layers and steps. Every layer needs the same sizes; asking for them
@@ -833,6 +840,9 @@ class StreamingMagi2Win:
                 stream.synchronize()
         self.ne_pending, self.ne_index = [None, None], 0
         self.prev_l1_vid = self.prev_l1_aud = self.prev_out = self._big = None
+        if self._film is not None:
+            self._film.close()
+            self._film = None
 
     def _drive_report(self):
         """What each SSD did in this step. A part that took over 3 times the usual counts as a stall."""
@@ -872,6 +882,8 @@ class StreamingMagi2Win:
 
     @torch.no_grad()
     def _step(self, x, text, coords, modality, time_features, valid):
+        if long_film.needed(self, x.shape[0]):
+            return long_film.step(self, x, text, coords, modality, time_features, valid)
         room, area_a, area_b, area_c = self._big_blocks(x.shape[0])
         if not self._vram_cache_built:
             self._populate_vram_cache()
