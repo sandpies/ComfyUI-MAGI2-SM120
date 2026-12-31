@@ -194,6 +194,7 @@ class PackedFiles:
 
     codec, units = "packed", HEADS
     FORMAT = "even steps, 1024 values a block, one 8-bit log scale per 64, canonical codes up to 12 bits"
+    BY_USE = "even steps by use, 1024 values a block, one 8-bit log scale per 64, canonical codes up to 12 bits for each kind of expert"  # more bits for the experts that do more
     ROWS = {"gate_up": (2 * INNER, WIDTH), "down": (WIDTH, INNER)}
     KINDS = {"words": "U32", "lengths": "U16", "scale": "U8", "scale_range": "F32", "code": "U8"}
 
@@ -208,25 +209,27 @@ class PackedFiles:
                 raw = f.read(n)
             h = json.loads(raw)
             about = h.pop("__metadata__", {})
-            if about.get("format") != self.FORMAT or about.get("layer") != str(layer):
+            if about.get("format") not in (self.FORMAT, self.BY_USE) or about.get("layer") != str(layer):
                 raise ValueError(f"{os.path.basename(path)} is not a packed expert file of layer {layer}")
             if os.path.getsize(path) != 8 + n + max(v["data_offsets"][1] for v in h.values()):
                 raise ValueError(f"{os.path.basename(path)} is not complete")
             steps.add(about["step"])
             self.paths[layer] = (path, hashlib.sha256(raw).hexdigest()[:16])
             for head in range(HEADS):
-                self.head[layer, head] = self._places(h, head, 8 + n, path)
+                self.head[layer, head] = self._places(h, head, 8 + n, path, about["format"] == self.BY_USE)
         if len(steps) > 1:
             raise ValueError(f"Layers of different sizes in {folder}: steps {sorted(steps)}")
-        self.profile = f"packed_{steps.pop()}"
+        self.profile = f"packed_{steps.pop()}".replace(" ", "_").replace(",", "")
         self.unit_bytes = max(size for _, _, size in self.head.values())
 
-    def _places(self, h: dict, head: int, start: int, path: str):
+    def _places(self, h: dict, head: int, start: int, path: str, by_use: bool = False):
         """The reads of one head (neighbours in one go) and where each field lies in the block."""
         want = []
         for name, (rows, width) in self.ROWS.items():
             shapes = {"lengths": [EXPERTS * rows * width // 1024], "scale": [EXPERTS, rows, width // 64], "scale_range": [2], "code": [31]}
-            for part, kind in self.KINDS.items():
+            if by_use:
+                shapes |= {"code": [h[f"H{head:02d}.{name}.code"]["shape"][0], 31], "kind": [EXPERTS]}
+            for part, kind in (self.KINDS | {"kind": "U8"} if by_use else self.KINDS).items():
                 v = h[f"H{head:02d}.{name}.{part}"]
                 if v["dtype"] != kind or v["shape"] != shapes.get(part, v["shape"]):
                     raise ValueError(f"{os.path.basename(path)}: H{head:02d}.{name}.{part} is {v['dtype']} {v['shape']}")
