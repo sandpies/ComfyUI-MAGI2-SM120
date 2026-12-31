@@ -1,4 +1,4 @@
-"""Downloads everything the pack needs. Safe to stop and start again. setup_magi2.bat runs this for you.
+"""Downloads everything the pack needs. Safe to stop and start again. The setup (setup_magi2.bat, on Linux setup_magi2.sh) runs this for you.
 
     python download_models.py                                                      folders from paths.json
     python download_models.py --dir E:/magi2_ckpt --second-dir none                everything on one SSD

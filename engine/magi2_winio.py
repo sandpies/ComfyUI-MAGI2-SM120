@@ -292,6 +292,10 @@ def _selftest(target_dir: str, size_gib: float, qd: int, chunk_mb: int, keep: bo
             os.remove(path)
 
 
+if sys.platform != "win32":
+    from magi2_linuxio import AlignedHostBuffer, query_sector_size, read_unbuffered_overlapped  # noqa: F811
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest-dir", required=True)

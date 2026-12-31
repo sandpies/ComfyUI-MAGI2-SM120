@@ -201,26 +201,23 @@ def _swiglu7_bf16(x):
 
 
 def _find_cudart():
-    for dll in ("cudart64_13.dll", "cudart64_12.dll", "cudart64_130.dll", "cudart64_120.dll"):
+    if sys.platform == "win32":
+        lib = os.path.join(os.path.dirname(torch.__file__), "lib")
+        names = ["cudart64_13.dll", "cudart64_12.dll", "cudart64_130.dll", "cudart64_120.dll"]
+        names += [os.path.join(lib, f) for f in os.listdir(lib) if f.lower().startswith("cudart64_") and f.lower().endswith(".dll")]
+    else:
+        import magi2_linuxio
+
+        names = [magi2_linuxio.cuda_runtime()]
+    for name in names:
         try:
-            c = ctypes.CDLL(dll)
-            c.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
-            c.cudaHostRegister.restype = ctypes.c_int
-            c.cudaHostUnregister.argtypes = [ctypes.c_void_p]
-            c.cudaHostUnregister.restype = ctypes.c_int
-            return c
+            c = ctypes.CDLL(name)
         except OSError:
-            pass
-    torch_lib = os.path.join(os.path.dirname(torch.__file__), "lib")
-    for fn in os.listdir(torch_lib):
-        if fn.lower().startswith("cudart64_") and fn.lower().endswith(".dll"):
-            c = ctypes.CDLL(os.path.join(torch_lib, fn))
-            c.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
-            c.cudaHostRegister.restype = ctypes.c_int
-            c.cudaHostUnregister.argtypes = [ctypes.c_void_p]
-            c.cudaHostUnregister.restype = ctypes.c_int
-            return c
-    raise RuntimeError("Could not locate cudart64_*.dll")
+            continue
+        c.cudaHostRegister.argtypes, c.cudaHostRegister.restype = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint], ctypes.c_int
+        c.cudaHostUnregister.argtypes, c.cudaHostUnregister.restype = [ctypes.c_void_p], ctypes.c_int
+        return c
+    raise RuntimeError(f"Could not find PyTorch's CUDA runtime ({', '.join(names)}).")
 
 
 _CUDART = _find_cudart()

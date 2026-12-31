@@ -6,6 +6,7 @@ two blocks on the card that take turns, and units that stay in RAM or on the car
 from __future__ import annotations
 
 import ctypes
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -21,6 +22,11 @@ AUTO_CARD_FREE = 4 * GIB  # Windows takes about 3 GiB of its promise back once t
 
 
 def free_ram() -> int:
+    if sys.platform != "win32":
+        import magi2_linuxio
+
+        return magi2_linuxio.free_ram()
+
     class Status(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), *[(n, ctypes.c_ulonglong) for n in ("total", "free", "a", "b", "c", "d", "e")]]
 

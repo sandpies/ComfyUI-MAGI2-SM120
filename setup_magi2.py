@@ -1,4 +1,4 @@
-"""Setup assistant: asks where the model goes (1 or 2 SSDs), then does every step. Double-click setup_magi2.bat.
+"""Setup assistant: asks where the model goes (1 or 2 SSDs), then does every step. Windows: double-click setup_magi2.bat. Linux: ./setup_magi2.sh
 
 Safe to stop and start again: finished steps are skipped.
     --check     only show what is there and what is missing
@@ -23,6 +23,7 @@ import download_models
 
 MAGI2_URL = "https://github.com/SandAI-org/MAGI-2"
 PATHS = os.path.join(PACK, "paths.json")
+WINDOWS = os.name == "nt"
 
 
 def ask(question: str, allowed: tuple[str, ...] = (), default: str = "") -> str:
@@ -33,8 +34,39 @@ def ask(question: str, allowed: tuple[str, ...] = (), default: str = "") -> str:
         print(f"  Please type {' or '.join(allowed)}.")
 
 
+def mounts() -> list[dict]:
+    """Linux: every mounted disk with its free space."""
+    found = {}
+    with open("/proc/mounts", encoding="utf-8") as f:
+        for line in f:
+            source, folder = line.split()[:2]
+            folder = folder.encode().decode("unicode_escape")
+            if (source.startswith("/dev/") or folder == "/") and not source.startswith("/dev/loop") and not folder.startswith(("/boot", "/etc", "/snap", "/usr", "/run")) and os.path.isdir(folder):
+                known = found.get(os.stat(folder).st_dev)
+                if known is None or len(folder) < len(known["letter"]):
+                    found[os.stat(folder).st_dev] = {"letter": folder, "disk": str(os.stat(folder).st_dev), "media": "", "bus": "", "name": source, "free": shutil.disk_usage(folder).free / 1e9}
+    return sorted(found.values(), key=lambda d: d["letter"])
+
+
+def standing(folder: str) -> str:
+    """The folder itself, or the nearest one above it that exists."""
+    while not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def drive_of(folder: str, drives: list[dict]) -> str:
+    """The physical drive a folder is on."""
+    if not WINDOWS:
+        return str(os.stat(standing(folder)).st_dev)
+    letter = folder[0].upper()
+    return next((d["disk"] for d in drives if d["letter"] == letter and d["disk"]), letter)
+
+
 def disks() -> list[dict]:
     """Every fixed drive letter with its free space, and which physical drive it sits on."""
+    if not WINDOWS:
+        return mounts()
     ps = (
         "Get-Partition | ? DriveLetter | % { $d = Get-PhysicalDisk -DeviceNumber $_.DiskNumber -EA SilentlyContinue; "
         "'{0}|{1}|{2}|{3}|{4}' -f $_.DriveLetter,$_.DiskNumber,$d.MediaType,$d.BusType,$d.FriendlyName }"
@@ -66,18 +98,38 @@ def show_pc(drives: list[dict]) -> None:
     if gpu and "RTX 50" not in gpu:
         print("    Choose small or big: the NVFP4 experts only run on the RTX 50 series.")
     ram = ctypes.c_ulonglong(0)
-    if os.name == "nt" and ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(ram)):
+    if not WINDOWS:
+        import magi2_linuxio
+
+        ram.value = magi2_linuxio.total_ram() // 1024
+    if ram.value or ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(ram)):
         gb = ram.value / 1024**2
-        print(f"  RAM: {gb:.0f} GB" + ("" if gb >= 63 else "\n    ! 64 GB is the smallest amount that works."))
+        print(f"  RAM: {gb:.0f} GB" + ("" if gb >= (63 if WINDOWS else 60) else "\n    ! 64 GB is the smallest amount that works."))
     print(f"  Python: {sys.version.split()[0]} ({sys.executable})")
     print("  Drives:")
     for d in drives:
         kind = " ".join(x for x in (d["bus"], d["media"]) if x and x != "Unspecified")
         slow = "   ! too slow for this" if d["media"] == "HDD" or d["bus"] == "USB" else ""
-        print(f"    {d['letter']}:  {d['free']:5.0f} GB free   {d['name']} {f'({kind})' if kind else ''}{slow}")
+        print(f"    {d['letter']}{':' if WINDOWS else ''}  {d['free']:5.0f} GB free   {d['name']} {f'({kind})' if kind else ''}{slow}")
+
+
+def ask_linux(question: str, drives: list[dict], need: int, used: str, saved: str) -> str:
+    left = [d for d in drives if d["disk"] != used and os.access(d["letter"], os.W_OK)] or drives
+    best = max(left, key=lambda d: d["free"], default=None)
+    home = os.path.expanduser("~")
+    if best and (best["letter"] == "/" or drive_of(home, drives) == best["disk"]):
+        best = {**best, "letter": home}
+    default = saved or (os.path.join(best["letter"], "magi2_ckpt") if best else "")
+    while True:
+        folder = os.path.expanduser(ask(f"{question} (about {need} GB; a folder)", default=default))
+        if os.path.isabs(folder) and os.access(standing(folder), os.W_OK):
+            return os.path.normpath(folder)
+        print(f"  That folder cannot be used. It has to start with / and be yours to write in. Example: {home}/magi2_ckpt")
 
 
 def ask_folder(question: str, drives: list[dict], need: int, used: str = "", saved: str = "") -> str:
+    if not WINDOWS:
+        return ask_linux(question, drives, need, used, saved)
     left = [d for d in drives if d["letter"] != used and d["media"] != "HDD" and d["bus"] != "USB"]
     if used:
         disk = next((d["disk"] for d in drives if d["letter"] == used), "")
@@ -114,9 +166,8 @@ def choose(drives: list[dict], experts: str = "nvfp4") -> tuple[str, str]:
         return ask_folder("Where should it go?", drives, download_models.ONE, saved=saved), ""
     first = ask_folder("First SSD", drives, download_models.FIRST, saved=saved)
     while True:
-        second = ask_folder("Second SSD", drives, download_models.SECOND, used=first[0].upper(), saved=saved_2)
-        disk = {d["letter"]: d["disk"] or d["letter"] for d in drives}
-        a, b = disk.get(first[0].upper()), disk.get(second[0].upper())
+        second = ask_folder("Second SSD", drives, download_models.SECOND, used=first[0].upper() if WINDOWS else drive_of(first, drives), saved=saved_2)
+        a, b = drive_of(first, drives), drive_of(second, drives)
         if a != b:
             return first, second
         print("  That is the same physical drive as the first one, so nothing would load faster.")
@@ -190,7 +241,7 @@ def main() -> int:
         try:
             code = subprocess.run(command).returncode
         except FileNotFoundError:
-            print(f"{command[0]} is not installed." + (" Get it from https://git-scm.com" if command[0] == "git" else ""))
+            print(f"{command[0]} is not installed." + (" Get it from https://git-scm.com" if command[0] == "git" and WINDOWS else " Install git with your package manager." if command[0] == "git" else ""))
             code = 1
         if code:
             print("\nThis step did not finish. Run the setup again: it goes on from here.")
