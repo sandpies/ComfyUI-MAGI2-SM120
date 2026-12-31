@@ -29,7 +29,7 @@ const CSS = `
 .m2r-writer{display:flex;align-items:center;gap:7px;height:${WRITER_H}px;flex:none;padding:0 6px 0 10px;box-sizing:border-box;border-bottom:1px solid #2b2540;color:#a49dbb}
 .m2r-writer i{width:7px;height:7px;flex:none;border-radius:50%;background:#6b6480}.m2r-writer.ok i{background:#4fc78e}.m2r-writer.bad i{background:#ff9c8f}
 .m2r-writer select{min-width:0;height:22px;font:inherit;color:#e6e1f5;background:#17141f;border:1px solid #352d4e;border-radius:5px;padding:0 5px;text-overflow:ellipsis}.m2r-w1{flex:2}.m2r-w2{flex:3}.m2r-writer.bad .m2r-w2{color:#ff9c8f}
-.m2r.m2r-setup{height:auto;width:min(520px,86vw)}.m2r-field{display:flex;align-items:center;gap:10px}.m2r-field b{width:70px;font-weight:600}
+.m2r.m2r-setup{height:fit-content;width:min(520px,86vw)}.m2r-field{display:flex;align-items:center;gap:10px}.m2r-field b{width:70px;font-weight:600}
 .m2r-field input{flex:1;font:inherit;color:#e6e1f5;background:#100e17;border:1px solid #514171;border-radius:6px;padding:7px 9px}.m2r-field input:disabled{opacity:.5}
 .m2r button{font:inherit;color:#e6e1f5;background:#2c2542;border:1px solid #463b68;border-radius:6px;padding:3px 9px;cursor:pointer}
 .m2r button:hover{background:#3b3159}
