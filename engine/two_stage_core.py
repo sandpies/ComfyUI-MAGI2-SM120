@@ -62,6 +62,12 @@ def run_draft(forward, video, audio, v_ts, a_ts):
     return video, audio
 
 
+def reused(steps: int) -> frozenset:
+    """The steps (counted from 0) that take over the result of the step before: every second one after the first quarter, never the last.
+    None below 12 steps: a film with turbo has nothing to spare."""
+    return frozenset(range(steps // 4, steps - 1, 2)) if steps >= 12 else frozenset()
+
+
 def run_refine(forward, base, noise, audio, ts, hold, sigma):
     """The full-size steps. ``base``: the enlarged small film. The finished sound is shown to the model, never changed."""
     video = add_noise(base, noise, float(ts[0]))

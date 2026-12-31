@@ -647,6 +647,7 @@ class Magi2SM120Sampler:
                 "out_mp4": ("STRING", {"default": "", "advanced": True}),
                 "decoder": ([wan_decode.TURBO, wan_decode.WAN], {"default": wan_decode.TURBO}),
                 "refiner": ([REFINER_OFF, REFINER_CLEAN, REFINER_ON], {"default": REFINER_OFF}),
+                "more_skips": ("BOOLEAN", {"default": True, "tooltip": "Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide."}),
             },
         }
 
@@ -666,26 +667,28 @@ class Magi2SM120Sampler:
         out_mp4: str = "",
         decoder: str = wan_decode.TURBO,
         refiner: str = REFINER_OFF,
+        more_skips: bool = True,
     ):
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
         bar = comfy.utils.ProgressBar(steps)
-        name = "full_" + drafts.digest([film.about, seed, fbc_v_thresh, fbc_a_thresh, fbc_max_consec])
+        reused = ts_core.reused(steps) if more_skips else frozenset()
+        name = "full_" + drafts.digest([film.about, seed, *([sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
         got = film.store.load(name, "video", "audio")
         if got is not None:
             print("[magi2-node] all steps: kept from before, only decoding", flush=True)
             bar.update(steps)
             video, audio = got["video"], got["audio"]
         else:
-            forward = film.forward(film.H, film.W, bar, fbc_v_thresh, fbc_a_thresh, fbc_max_consec)
+            forward = film.forward(film.H, film.W, bar, 0.0 if reused else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
             sched = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
             video = sample_noise((1, 48, film.T, film.H, film.W), seed=seed, stream="base_video", device=film.dev)[0]
             audio = sample_noise((1, film.A, 64), seed=seed, stream="base_audio", device=film.dev)[0]
             t0 = time.perf_counter()
             video, audio = ts_core.run_draft(forward, video, audio, _shift(sched, 7.0), _shift(sched, 3.0))
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
-            skips = _ENGINE_CACHE["engine"].total_skips
+            skips = len(reused) or _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
         if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
@@ -762,8 +765,8 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1):
-        """The engine set up for one film of this size, from its first step."""
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset()):
+        """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before."""
         engine = self.handle.ready()
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
@@ -773,8 +776,13 @@ class _Film:
         engine.cur_v_gen = seq.V
         engine.fbc_v_thresh, engine.fbc_a_thresh, engine.fbc_max_consec = skip_v, skip_a, skip_row
 
+        count, out = 0, None
+
         def step(video, tv, audio, ta):
-            out = seq.forward(engine, video, torch.full((self.T,), tv), audio, audio_t=ta)
+            nonlocal count, out
+            if count not in reused:
+                out = seq.forward(engine, video, torch.full((self.T,), tv), audio, audio_t=ta)
+            count += 1
             bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
             return out
 

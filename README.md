@@ -23,7 +23,7 @@ All steps of a whole film with small, without loading and decoding:
 | | 16 steps | 6 steps, turbo LoRA |
 | --- | --- | --- |
 | `896x512`, 12.5 fps | 4 min 7 s | 1 min 55 s |
-| `1280x720`, 25 fps | not measured | 4 min 51 s |
+| `1280x720`, 25 fps | 4 min 56 s, with `more_skips` | 4 min 51 s |
 
 Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small helps. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
 
@@ -101,7 +101,7 @@ The turbo LoRA is not included and is switched off in both. For it, use the plai
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
 | **Two-Stage Sampler** | Small steps first, then full size |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
-| **Sampler** | All steps at full size |
+| **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
 
 ## Good to know
 
