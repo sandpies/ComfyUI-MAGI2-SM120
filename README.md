@@ -48,7 +48,7 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 ### Second pass
 
-For `1280x720` without a LoRA. Get [`wan2.2_latent_upscaler_v4_mamad8.safetensors`](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler) (234 MB), put it into `ComfyUI/models/latent_upscale_models` and open `magi2_second_pass_720p.json`.
+For `1280x720` without a LoRA. [Download `wan2.2_latent_upscaler_v4_mamad8.safetensors`](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler/resolve/main/wan2.2_latent_upscaler_v4_mamad8.safetensors) (234 MB, by [Mamad8](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler)), put it into `ComfyUI/models/latent_upscale_models` and open `magi2_second_pass_720p.json`.
 
 | 5 seconds, `1280x720`, 25 fps, 16 steps of which 10 are computed | Whole film |
 | --- | --- |
