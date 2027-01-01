@@ -220,11 +220,26 @@ class StreamedEncoder:
         self.hooks, self.buffers, self.pending = [], [], {}
 
 
-def open_encoder(folder: str, device="cuda") -> StreamedEncoder:
-    from transformers import AutoConfig, Qwen3_5Model
+def _attention(module, query, key, value, attention_mask, dropout=0.0, scaling=None, is_causal=None, **kwargs):
+    """transformers' own "sdpa" without its enable_gqa: with it torch 2.13 falls back to the slow kernel, which holds the whole
+    tokens x tokens table: 14.6 GiB at 8,000 tokens instead of 0.4, and out of memory with one large character sheet."""
+    groups = getattr(module, "num_key_value_groups", 1)
+    if groups > 1:
+        key, value = (t.repeat_interleave(groups, dim=1) for t in (key, value))
+    causal = getattr(module, "is_causal", True) if is_causal is None else is_causal
+    out = torch.nn.functional.scaled_dot_product_attention(
+        query, key, value, attn_mask=attention_mask, dropout_p=dropout, scale=scaling, is_causal=bool(causal and attention_mask is None and query.shape[2] > 1))
+    return out.transpose(1, 2).contiguous(), None
 
+
+def open_encoder(folder: str, device="cuda") -> StreamedEncoder:
+    from transformers import AttentionInterface, AutoConfig, Qwen3_5Model
+    from transformers.masking_utils import AttentionMaskInterface, sdpa_mask
+
+    AttentionInterface.register("magi2_sdpa", _attention)  # a name of our own: other nodes keep theirs
+    AttentionMaskInterface.register("magi2_sdpa", sdpa_mask)
     config = AutoConfig.from_pretrained(folder, local_files_only=True)
-    config._attn_implementation = "sdpa"
+    config._attn_implementation = "magi2_sdpa"
     before = torch.get_default_dtype()
     try:
         torch.set_default_dtype(torch.bfloat16)

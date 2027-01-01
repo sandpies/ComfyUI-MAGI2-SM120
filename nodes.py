@@ -448,6 +448,16 @@ class Magi2SM120LoadCond(v3.ComfyNode):
 TEXT_ENCODERS = ["auto", *text_stream.FOLDERS]
 
 
+def _limit_pictures(processor, count: int, free: int) -> None:
+    """Reference pictures go to the text encoder as large as Sand AI sends them (up to 16 megapixels), smaller only where the card has no room.
+    Measured: one token is 32 x 32 pixels and takes 0.95 MiB, the rest 5.5 GiB."""
+    if count:
+        size = processor.image_processor.size
+        room = int(max(0, free - 5.5 * 2**30) / (0.95 * 2**20)) * 32 * 32 // count
+        if room < size["longest_edge"]:
+            processor.image_processor.size = {"shortest_edge": size["shortest_edge"], "longest_edge": max(size["shortest_edge"], room)}
+
+
 def _encode_groups(
     prompt: str, groups: list[dict], text_encoder_dir: str, wan_vae_path: str, cache_dir: str, root: str, text_encoder: str = "auto"
 ) -> dict:
@@ -486,6 +496,8 @@ def _encode_groups(
     te = object.__new__(JointTextEncoder)
     te.device, te.offload = dev, False
     te.processor = AutoProcessor.from_pretrained(text_encoder_dir, local_files_only=True)
+    torch.cuda.empty_cache()
+    _limit_pictures(te.processor, len(images), torch.cuda.mem_get_info()[0])
     encoder = text_stream.open_encoder(text_encoder_dir)
     te.model = encoder.model
     try:
