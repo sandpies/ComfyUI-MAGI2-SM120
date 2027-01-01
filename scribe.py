@@ -26,13 +26,20 @@ Return only a JSON object of this form:
 "camera":"shot size, angle, lens and the one main camera move","ambience":"continuous sound","language":"language that is spoken, empty if nobody speaks",
 "people":[{"who":"short description","looks":"face, hair, age and clothes","position":"where in the frame at the start"}],
 "beats":[{"action":"what happens now, in one or two full sentences","background":"what moves behind it","framing":"shot size and where people are in the frame",
-"camera":"camera move, its direction and speed","doing":[{"person":1,"body":"posture, hands and movement from start to end","face":"eyes and expression"}],
+"camera":"camera move, its direction and speed","doing":[{"person":1,"body":"posture and movement from start to end","hands":"what the left hand does, what the right hand does","face":"eyes and expression"}],
 "sound":"one sound that belongs to this action","lines":[{"person":1,"text":"the exact words","delivery":"voice and tone","start_seconds":3.4,"end_seconds":4.4}],"end_seconds":2.5}]}
 Beats are parts of time in order, 2 to 4 seconds each: a clip of 5 seconds has two, or three when the brief has three steps. At most ten.
 A new step of the brief is a new beat: walking up is one, stopping and speaking is the next.
 Keep track of where the body faces. Whoever already comes toward the camera does not turn to it: they stop, or only lift the eyes to
 the lens. Write a turn only if the brief has one, or if the person faced away before, and then slow and small, with the arms close to the body. Every beat has its numeric end_seconds, the last one is the clip duration.
 people lists every person or animal you see once. person is their number in that list, 0 for a voice nobody is seen speaking.
+hands names both hands of a person in every beat, also the one that does nothing: her left hand pushes her hair back, her right arm
+hangs at her side. Never leave open which hand it is, and name the finger if one finger does something. The action and hands must agree.
+A hand or arm that is out of the picture is left out. For an animal hands is empty.
+Time is short: 5 seconds hold one big movement, one small one and one short line. Keep every step of the brief, but never add one:
+what you fill in is how something is done, not a further action. Give the biggest movement the longest beat.
+When somebody runs, rides or drives fast and the brief leaves the camera open, the camera moves in front of them or behind them, not
+beside them. Then also leave out rows of equal things that rush past, such as railings, fences or columns, unless the brief has them.
 Spoken or sung words go only into lines, word for word as in the brief, in the beat where they are said. start_seconds and
 end_seconds are clip times: about 0.4 seconds a word, at least 0.8, after the speaker is in place, with the mouth closed before
 and after. In the action write that the person speaks, not the words. No words in the brief: every lines list is empty.
@@ -118,7 +125,7 @@ _SCHEMA = _object(
     people={"type": "array", "maxItems": 12, "items": _object(who=_TEXT, looks=_TEXT, position=_TEXT)},
     beats={"type": "array", "minItems": 1, "maxItems": 10, "items": _object(
         action=_TEXT, background=_TEXT, framing=_TEXT, camera=_TEXT,
-        doing={"type": "array", "maxItems": 12, "items": _object(person={"type": "integer"}, body=_TEXT, face=_TEXT)}, sound=_TEXT,
+        doing={"type": "array", "maxItems": 12, "items": _object(person={"type": "integer"}, body=_TEXT, hands=_TEXT, face=_TEXT)}, sound=_TEXT,
         lines={"type": "array", "maxItems": 6, "items": _object(person={"type": "integer"}, text=_TEXT, delivery=_TEXT, start_seconds=_SECONDS, end_seconds=_SECONDS)},
         end_seconds=_SECONDS)})
 _used: dict = {}  # the writer that may still hold the card: its address and model
@@ -344,8 +351,8 @@ def _caption(draft, seconds, aspect):
         info["camera_delta"] = {"composition": field(beat, "framing"), "camera_movement": {"type": field(beat, "camera")}}
         segment, audio = {"segment_basic_info": info}, {}
         segment["alive_subjects"] = [{"subject_id": subject(d), "timestamp": f"{stamp(start)}-{stamp(end)}", "number_of_subjects": 1,
-                                      "action": {"motion_detail": field(d, "body"), "facial_expression": field(d, "face")}}
-                                     for d in listed(beat, "doing") if subject(d) and (field(d, "body") or field(d, "face"))]
+                                      "action": {"motion_detail": "; ".join(x.rstrip(".;") for x in (field(d, "body"), field(d, "hands")) if x), "facial_expression": field(d, "face")}}
+                                     for d in listed(beat, "doing") if subject(d) and (field(d, "body") or field(d, "hands") or field(d, "face"))]
         lines = [line for line in listed(beat, "lines") if field(line, "text")]
         when = [(line.get("start_seconds"), line.get("end_seconds")) for line in lines]
         flat = [t for pair in when for t in pair]
@@ -420,7 +427,7 @@ def _plain_layout(caption):
         lines = [f"{seconds(x['timestamp'])}: {name(x['speaker'])} says" + (f", {x['delivery'].rstrip('.')}" if x["delivery"] else "") + f': "{x["text"]}"'
                  for x in audio.get("dialogue_lines", [])]
         beats.append("\n".join(x for x in (
-            seconds(info["timestamp_range"]),
+            seconds(info["timestamp_range"]) if len(caption["dynamic_layer"]["timeline_segments"]) > 1 else "",  # one step needs no clock
             sentences(info["segment_description"], *(f"{name(a['subject_id'])}: {'; '.join(v.rstrip('.') for v in a['action'].values() if v)}" for a in part["alive_subjects"])),
             sentences(info["camera_delta"]["composition"], info["camera_delta"]["camera_movement"]["type"], info["active_background"]),
             *lines, sentences(*("Sound: " + e["sound_description"] for e in audio.get("special_audio_events", [])))) if x))
