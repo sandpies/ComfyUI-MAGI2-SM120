@@ -106,9 +106,9 @@ def _pasts(stops, k):
     return tuple(stops[k - j] for j in range(min(k + 1, DEPTH)))
 
 
-def fit(tables: list[dict], passes: int = 8, hold: float = 0.05, first: int = 1) -> dict:
+def fit(tables: list[dict], passes: int = 8, hold: float = 0.05, first: int = 1, weigh=(1.0, 1.0)) -> dict:
     """The best steps to ask at, and the mixes, over these films. ``first``: that many steps at the start are never skipped;
-    an early miss sends the film another way, and the tables cannot show that (rain street, 2027-01-01)."""
+    ``weigh``: how much picture and sound count. An early miss sends the film another way, and the tables cannot show that (rain street, 2027-01-01)."""
     n = len(tables[0]["times"][0]) - 1
     if any(t["times"] != tables[0]["times"] for t in tables):
         raise ValueError("films with different step times cannot be tuned together")
@@ -118,7 +118,7 @@ def fit(tables: list[dict], passes: int = 8, hold: float = 0.05, first: int = 1)
         stops, left = (*range(first), *rest), 0.0
         for k in range(passes):
             to = stops[k + 1] if k + 1 < passes else n
-            left += sum(j.mix(_pasts(stops, k), to)[1] for j in jumps)
+            left += sum(w * j.mix(_pasts(stops, k), to)[1] for w, j in zip(weigh, jumps))
             if best and left >= best[0]:
                 break
         else:
