@@ -1,5 +1,7 @@
 """Latent films into pictures. The full Wan 2.2 decoder goes one latent frame at a time with every finished piece moved to RAM: the card needs the same memory for
 any length of film. Same numbers as Sand AI's own decode, which keeps the whole film on the card."""
+import gc
+
 import torch
 from inference.model.vae2_2 import get_vae2_2, unpatchify
 
@@ -59,9 +61,25 @@ def film(decode, video, tail: int = 0, most: tuple[int, int] = (48, 80), every: 
     # What a piece takes on the card, measured: 5.5 MiB a latent pixel and 3 GiB with the full decoder, 4 MiB and 1 GiB with the fast one.
     free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated() if video.is_cuda else 1 << 60
     fits = (free - (3 << 30)) / (5.5 * 2**20) if video.dtype == torch.float32 else (free - (1 << 30)) / (4 * 2**20)
-    whole = h * w <= min(3640, fits)
-    if not whole:
-        most = next((m for m in (most, (32, 56), (24, 40)) if m[0] * m[1] <= fits), (16, 28))
+    sizes = [most, (32, 56), (24, 40), (16, 28)]
+    plans = [m for m in sizes if m[0] * m[1] <= fits] or sizes[-1:]
+    if h * w <= min(3640, fits):  # whole pictures first, then only tiles that are really smaller
+        plans = [None] + [m for m in plans if min(m) < min(h, w) or max(m) < max(h, w)]
+    for i, plan in enumerate(plans):
+        try:
+            return _film(decode, video, tail, every, n, plan)
+        except torch.OutOfMemoryError:  # the free memory can lie in pieces, or another program took some
+            if i + 1 == len(plans):
+                raise
+        gc.collect()  # out here the failed try has let go of its tensors
+        torch.cuda.empty_cache()
+        print("[magi2-node] The card ran out of memory while decoding: once more in smaller tiles", flush=True)
+
+
+def _film(decode, video, tail, every, n, most):
+    """``most``: the largest tile, or None for whole pictures."""
+    _, t, h, w = video.shape
+    whole = most is None
     rows, cols = ([(0, h)], [(0, w)]) if whole else (cuts(h, most[h > w]), cuts(w, most[h < w]))
     out = torch.zeros(n + tail, h * 16, w * 16, 3)
     for r in rows:

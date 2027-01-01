@@ -929,6 +929,8 @@ class _Film:
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
+        gc.collect()  # a film that failed before this one can still hold half the card
+        torch.cuda.empty_cache()
         engine = self.handle.ready(seq.valid)
         engine.step_idx = engine.consec_skips = engine.total_skips = 0
         engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
@@ -994,6 +996,7 @@ class _Film:
         """A latent film as [F, H, W, 3] pictures in 0..1, on the CPU."""
         _free_gpu()
         t0 = time.perf_counter()
+        print(f"[magi2-node] before decoding: {torch.cuda.memory_allocated() / 2**30:.1f} GiB held, {torch.cuda.mem_get_info()[0] / 2**30:.1f} GiB free on the card", flush=True)
         stop = comfy.model_management.throw_exception_if_processing_interrupted
         if decoder == wan_decode.WAN:
             vae = wan_decode.load(os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev)
