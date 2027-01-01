@@ -11,6 +11,12 @@ Non-commercial use only, see [License](#license).
 
 ## New in this version
 
+- **Second pass:** the film is drawn at `896x512`, sized up in latents and finished at 720p. 5 seconds at 25 fps take 5 min 17 s instead of 7 min 26 s, see [the second pass](#second-pass)
+- **Character sheets cost less:** `sheet_background` can leave the empty black of a sheet out of the film model, and large sheets no longer run out of memory in the text encoder
+- **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
+- **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
+- **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts
+- **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
 - **Small and big made anew** from the original weights: closer to them, same size and speed
 - **Mini experts:** 94 GB to read per step instead of 133 GB, see [Which experts?](#which-experts)
 - **Faster without turbo:** `more_skips` computes 10 of 16 steps
@@ -39,6 +45,17 @@ All steps of a whole film with small, without loading and decoding:
 | `1280x720`, 25 fps | 5 min 1 s, with `more_skips` | 4 min 51 s |
 
 Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. The slower your SSD, the more small and mini help. Mini was only timed in one long film, see below. NVFP4 files got faster in this version too: 33.8 s a step at `1280x720`, 25 fps.
+
+### Second pass
+
+For `1280x720` without a LoRA. Get [`wan2.2_latent_upscaler_v4_mamad8.safetensors`](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler) (234 MB), put it into `ComfyUI/models/latent_upscale_models` and open `magi2_second_pass_720p.json`.
+
+| 5 seconds, `1280x720`, 25 fps, 16 steps of which 10 are computed | Whole film |
+| --- | --- |
+| All steps at 720p | 7 min 26 s |
+| **With the second pass** (3 steps, denoise 0.30) | **5 min 17 s** |
+
+Loading and decoding included, small experts, same PC, one scene. The film turns out a little different from one drawn at 720p. The second pass needs as much card memory as 720p itself, and has only been run on 5-second films so far.
 
 ### Long films
 
@@ -115,6 +132,7 @@ Mini, small and big are the Tied Experts. They are on [Hugging Face](https://hug
 | File | What it does |
 | --- | --- |
 | `magi2_one_pass.json` | **Start here.** All steps at full size: 540p, 12.5 fps, 16 steps of which 10 are computed |
+| `magi2_second_pass_720p.json` | 720p at 25 fps in less time, with the **Latent Upscaler** node wired in. Needs one more file, see [the second pass](#second-pass) |
 | `magi2_drafts_720p.json` | For trying out ideas: several small drafts, you pick one and only that is finished at 720p. Faster, but softer than one pass, with quieter sound |
 
 The turbo LoRA is not included. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first workflow and set 6 steps.
@@ -128,7 +146,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
-| **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise and first pass size are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (link in Credits) |
+| **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise and first pass size are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (see [the second pass](#second-pass)) |
 | **Two-Stage Sampler** | Small steps first, then full size. Kept so that older workflows still open; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
