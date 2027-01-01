@@ -40,6 +40,7 @@ import magi2_refiner as refiner_core
 import model_check
 import prompt_cache_key as pck
 import text_stream
+import enlarge
 import two_stage_core as ts_core
 import wan_decode
 from inference.common.magi2_config import DataProxyConfig
@@ -804,6 +805,8 @@ async def _compose_route(request):
         return web.json_response({"error": str(e)}, status=400)
 
 
+PASS_OFF, PASS_LIGHT = "Off", "Draw small, enlarge, 1 light step"
+SMALL, LIGHT_T = 0.705, 0.4  # 720p from 896 x 512 | how far the light step goes back into the noise
 REFINER_OFF, REFINER_CLEAN, REFINER_ON = "Off", "1080p, 12.5 fps (1 step)", "1080p, 25 fps (1 step)"
 
 
@@ -853,6 +856,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 v3.Combo.Input("refiner", options=[REFINER_OFF, REFINER_CLEAN, REFINER_ON], default=REFINER_OFF, optional=True),
                 v3.Boolean.Input("more_skips", default=True, tooltip="Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide.", optional=True),
                 v3.Combo.Input("step_plan", options=[PLAN_OFF, PLAN_EIGHT], default=PLAN_OFF, optional=True),
+                v3.Combo.Input("second_pass", options=[PASS_OFF, PASS_LIGHT], default=PASS_OFF, optional=True),
             ],
             outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
         ))
@@ -876,23 +880,30 @@ class Magi2SM120Sampler(v3.ComfyNode):
         refiner: str = REFINER_OFF,
         more_skips: bool = True,
         step_plan: str = PLAN_OFF,
+        second_pass: str = PASS_OFF,
     ):
+        small = second_pass != PASS_OFF
+        if small and resolution != "720p":
+            raise ValueError("second_pass draws a small film and enlarges it to 720p. Set resolution to 720p, or second_pass to Off.")
+        if small and refiner != REFINER_OFF:
+            raise ValueError("second_pass and refiner both redraw the finished film. Use one of them and set the other to Off.")
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
-        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
+        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, SMALL if small else 1.0)
         plan = _plan(step_plan, steps, engine)
-        bar = comfy.utils.ProgressBar(len(plan["stops"]) if plan else steps)
+        todo = len(plan["stops"]) if plan else steps
+        bar = comfy.utils.ProgressBar(todo + small)
         reused = ts_core.reused(steps) if more_skips and not plan else frozenset()
         name = "full_" + drafts.digest([film.about, seed, *([plan] if plan else [sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
         got = film.store.load(name, "video", "audio")
         if got is not None:
             print("[magi2-node] all steps: kept from before, only decoding", flush=True)
-            bar.update(steps)
+            bar.update(todo)
             video, audio = got["video"], got["audio"]
         else:
-            forward = film.forward(film.H, film.W, bar, 0.0 if reused or plan else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
+            forward = film.forward(film.dh, film.dw, bar, 0.0 if reused or plan else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
             sched = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
-            video = sample_noise((1, 48, film.T, film.H, film.W), seed=seed, stream="base_video", device=film.dev)[0]
+            video = sample_noise((1, 48, film.T, film.dh, film.dw), seed=seed, stream="base_video", device=film.dev)[0]
             audio = sample_noise((1, film.A, 64), seed=seed, stream="base_audio", device=film.dev)[0]
             t0 = time.perf_counter()
             v_ts, a_ts = _shift(sched, 7.0), _shift(sched, 3.0)
@@ -902,7 +913,9 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 video, audio = ts_core.run_draft(forward, video, audio, v_ts, a_ts)
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
             skips = steps - len(plan["stops"]) if plan else len(reused) or _ENGINE_CACHE["engine"].total_skips
-            print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
+            print(f"[magi2-node] Denoised {f'{film.dw * 16} x {film.dh * 16}' if small else resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
+        if small:
+            video = film.light_pass(name, video, audio, seed, bar)
         if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
         if refiner == REFINER_CLEAN:
@@ -983,9 +996,10 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True):
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0):
         """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
-        ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one."""
+        ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
+        ``at``: counted as this step of the film (the first ones read more of the picture than the later ones)."""
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
@@ -994,7 +1008,7 @@ class _Film:
         gc.collect()  # a film that failed before this one can still hold half the card
         torch.cuda.empty_cache()
         engine = self.handle.ready(seq.valid)
-        engine.step_idx = engine.consec_skips = engine.total_skips = 0
+        engine.step_idx, engine.consec_skips, engine.total_skips = at, 0, 0
         engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
         engine.cur_v_gen = seq.V
         engine.fbc_v_thresh, engine.fbc_a_thresh, engine.fbc_max_consec = skip_v, skip_a, skip_row
@@ -1034,6 +1048,41 @@ class _Film:
         self.store.save(name, video=video, audio=audio)
         print(f"[magi2-draft] seed {seed}: drawn in {time.perf_counter() - t0:.1f}s", flush=True)
         return {"name": name, "seed": seed, "video": video.cpu(), "audio": audio.cpu()}
+
+    def light_pass(self, name: str, video, audio, seed: int, bar) -> torch.Tensor:
+        """The small film at full size: decoded, enlarged as pictures, encoded, then one light step. The sound stays as it is."""
+        name = f"{name}.light_{drafts.digest([self.H, self.W, LIGHT_T, enlarge.about()], 8)}"
+        got = self.store.load(name, "video")
+        if got is not None:
+            print("[magi2-2nd-pass] kept from before", flush=True)
+            bar.update(1)
+            return got["video"]
+        gwin_paths(self.handle.settings)
+        vae_file, stop = os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), comfy.model_management.throw_exception_if_processing_interrupted
+        _free_gpu()
+        t0 = time.perf_counter()
+        vae = wan_decode.load(vae_file, self.dev)
+        small = wan_decode.film(lambda part: wan_decode.pieces(vae, part, stop), video.to(self.dev, torch.float32), 0).clamp(0, 1).cpu()
+        del vae
+        torch.cuda.empty_cache()
+        big, by = enlarge.pictures(small, self.h, self.w, self.dev, stop)
+        del small
+
+        from inference.model.vae2_2 import get_vae2_2
+        vae = get_vae2_2(vae_file, self.dev, weight_dtype=torch.float32)
+        with torch.no_grad():
+            base = vae.encode(big[None].to(self.dev))[0].float()
+        del vae, big
+        t1 = time.perf_counter()
+        forward = self.forward(self.H, self.W, bar, from_noise=False, at=5)
+        noise = sample_noise((1, 48, self.T, self.H, self.W), seed=seed, stream="light_video", device=self.dev)[0].float()
+        hiss = sample_noise((1, self.A, 64), seed=seed, stream="light_audio", device=self.dev)[0].float()
+        video = ts_core.light_step(forward, base, noise, audio.to(self.dev).float(), hiss, LIGHT_T)
+        del noise, hiss, base, forward
+        if (by == "NVIDIA") == (enlarge.about() == "nvidia"):  # NVIDIA's upscaler gave up half way: do not keep the softer film under its name
+            self.store.save(name, video=video)
+        print(f"[magi2-2nd-pass] {self.w} x {self.h}: enlarged by {by} in {t1 - t0:.1f}s, light step {time.perf_counter() - t1:.1f}s", flush=True)
+        return video
 
     def refined(self, name: str, video, aspect_ratio: str, seed: int) -> torch.Tensor:
         """The finished film larger and with twice the frames, by the Refiner. Kept on disk like the film itself."""

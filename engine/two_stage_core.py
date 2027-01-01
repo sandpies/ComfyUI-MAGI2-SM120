@@ -79,6 +79,15 @@ def run_refine(forward, base, noise, audio, ts, hold, sigma):
     return video
 
 
+def light_step(forward, base, noise, audio, hiss, t: float):
+    """One step that redraws the fine detail of a finished film. The sound is shown at the same point of its own schedule, never changed."""
+    u = t / (7 - 6 * t)
+    ta = 3 * u / (1 + 2 * u)
+    video = add_noise(base, noise, t)
+    vv, _ = forward(video, t, (1 - ta) * audio + ta * hiss, ta)
+    return video - vv.float() * t
+
+
 def enlarge(frames: torch.Tensor, height: int, width: int, device, chunk: int = 16) -> torch.Tensor:
     """[3, F, h, w] pixels in [-1, 1] -> [3, F, height, width], bicubic, a few frames at a time."""
     out = []
