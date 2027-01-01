@@ -818,7 +818,7 @@ def _refiner_ready(engine, resolution: str, fps: float) -> None:
         raise ValueError("The Refiner needs these files, which are not there yet:\n" + "\n".join(lost))
 
 
-PLAN_OFF, PLAN_EIGHT = "Off", "8 steps (faster)"
+PLAN_OFF, PLAN_EIGHT = "Off", "8 steps (draft)"
 
 
 def _plan(name: str, steps: int, engine):
