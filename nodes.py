@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 import numpy as np
 import psutil
@@ -239,6 +240,13 @@ def _engine_for(s: dict, tokens: int = 0):
     return eng
 
 
+class Lora(NamedTuple):
+    path: str
+    strength: float
+    skip_layers: str = "none"
+    from_step: int = 1
+
+
 class EngineHandle:
     """The loader's settings plus the LoRA this wire asks for. The model itself loads when sampling starts: the text
     encoder and the video model never sit in RAM together, and a bypassed LoRA node leaves nothing behind."""
@@ -255,9 +263,11 @@ class EngineHandle:
             engine.lora_bank = None
             _ENGINE_CACHE["lora_sig"] = None
             if self.lora:
-                engine.lora_bank = gwin.RuntimeLoraBank(self.lora[0], strength=self.lora[1], device="cuda")
+                engine.lora_bank = gwin.RuntimeLoraBank(self.lora.path, strength=self.lora.strength, device="cuda", skip_layers=self.lora.skip_layers)
                 _ENGINE_CACHE["lora_sig"] = self.lora
-        name = f"{os.path.basename(self.lora[0])} x {self.lora[1]:g}" if self.lora else "none"
+        name = f"{os.path.basename(self.lora.path)} x {self.lora.strength:g}" if self.lora else "none"
+        if self.lora and self.lora.from_step > 1:
+            name += f", from step {self.lora.from_step} on"
         print(f"[magi2-node] LoRA for this render: {name}", flush=True)
         return engine
 
@@ -290,12 +300,14 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
                 ENGINE.Input("engine"),
                 v3.Combo.Input("lora", options=list(_lora_files()) or ["put LoRAs in models/loras"]),
                 v3.Float.Input("strength", default=1.0, min=-2.0, max=2.0, step=0.05),
+                v3.String.Input("skip_layers", default="auto", optional=True),
+                v3.Int.Input("from_step", default=1, min=1, max=50, optional=True),
             ],
             outputs=[ENGINE.Output("engine", display_name="engine")],
         ))
 
     @classmethod
-    def execute(cls, engine, lora: str, strength: float):
+    def execute(cls, engine, lora: str, strength: float, skip_layers: str = "auto", from_step: int = 1):
         if engine.lora:
             raise ValueError("One LoRA at a time: clear lora_path in the loader, or use a single LoRA node.")
         path = _lora_files().get(lora)
@@ -303,7 +315,7 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
             raise ValueError(f"LoRA not found: {lora}")
         if abs(strength) < 1e-6:
             return v3.NodeOutput(engine)
-        return v3.NodeOutput(EngineHandle(engine.settings, (path, round(float(strength), 4))))
+        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step))))
 
 
 NVFP4 = "NVFP4"
@@ -410,7 +422,7 @@ class Magi2SM120Loader(v3.ComfyNode):
             vram_cache_gib=vram_cache_gib, bounce_mib=bounce_mib, experts=_expert_folder(c_root, experts),
             experts_in_ram=experts_in_ram, experts_in_vram=experts_in_vram,
         )  # fmt: skip
-        lora = (lora_path.strip(), round(float(lora_strength), 4)) if lora_path.strip() else None
+        lora = Lora(lora_path.strip(), round(float(lora_strength), 4)) if lora_path.strip() else None
         return v3.NodeOutput(EngineHandle(settings, lora))
 
 
@@ -880,7 +892,7 @@ def _look_of(engine: EngineHandle) -> list:
     base = os.path.join(s["c_root"], "base")
     ready = all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
     fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
-    lora = [*drafts.file_print(engine.lora[0]), engine.lora[1]] if engine.lora else None
+    lora = [*drafts.file_print(engine.lora.path), *engine.lora[1:]] if engine.lora else None
     experts = gwin.experts_identity(s["experts"], [] if s["experts"] else model_check.drive_list(s["c_root"], s["d_root"], s["drives"]))
     code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
     return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora, experts]
@@ -911,8 +923,9 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset()):
-        """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before."""
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True):
+        """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
+        ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one."""
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
@@ -923,10 +936,17 @@ class _Film:
         engine.fbc_v_thresh, engine.fbc_a_thresh, engine.fbc_max_consec = skip_v, skip_a, skip_row
 
         count, out = 0, None
+        bank, lora_from = engine.lora_bank, self.handle.lora.from_step - 1 if self.handle.lora and from_noise else 0
+        if lora_from >= self.steps and from_noise and bank:
+            raise ValueError(f"The LoRA starts at step {lora_from + 1}, but there are only {self.steps} steps.")
 
         def step(video, tv, audio, ta):
             nonlocal count, out
             if count not in reused:
+                if bank:
+                    bank.on = count >= lora_from
+                    if count == lora_from:  # never compare with a step the LoRA was not in
+                        engine.prev_l1_vid = engine.prev_l1_aud = None
                 out = seq.forward(engine, video, torch.full((self.T,), tv), audio, audio_t=ta)
             count += 1
             bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
@@ -1048,7 +1068,7 @@ class _Film:
             t0 = time.perf_counter()
             big = self._enlarged(draft, vae_file)
             t1 = time.perf_counter()
-            forward = self.forward(self.H, self.W, bar)
+            forward = self.forward(self.H, self.W, bar, from_noise=False)
             ts = ts_core.refine_times(full_steps, start_t, full_shift)
             noise = sample_noise((1, 48, self.T, self.H, self.W), seed=draft["seed"], stream="refine_video", device=self.dev)[0]
             video = ts_core.run_refine(forward, big, noise, draft["audio"].to(self.dev), ts, hold_vals, hold_sigma)

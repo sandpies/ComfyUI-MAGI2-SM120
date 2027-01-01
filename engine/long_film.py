@@ -337,7 +337,12 @@ def step(m, x, text, coords, modality, time_features, valid):
         lora(f"{p}.shared_down_proj.weight", mid, total)
 
         def one(kind, a, b):
-            total[a:b] += lin(f"{p}.modality_down_proj.weight", g._swiglu7_bf16(lin(f"{p}.modality_gate_up_proj.weight", inp[a:b], kind, 3)), kind, 3)
+            up = lin(f"{p}.modality_gate_up_proj.weight", inp[a:b], kind, 3)
+            lora(f"{p}.modality_gate_up_proj.weight", inp[a:b], up, kind)
+            mid = g._swiglu7_bf16(up)
+            down = lin(f"{p}.modality_down_proj.weight", mid, kind, 3)
+            lora(f"{p}.modality_down_proj.weight", mid, down, kind)
+            total[a:b] += down
 
         by_kind(st, ed, one)
         m._dense_lin(f"{p}.merge_linear.weight", film.block[st:ed], None, 1, ch, out_buf=total, add_inplace=True)

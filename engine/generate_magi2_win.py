@@ -21,6 +21,7 @@ import gc
 import importlib.machinery
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -500,23 +501,59 @@ def load_non_exp_fp8_single_slab(dir_path: str, pin: bool = False, plan=None):
     return slab, tensors, scales
 
 
+def layers_to_skip(text: str, meta: dict) -> frozenset:
+    """Which of the 40 layers a LoRA leaves alone. "auto": 0 and 1 for the DMD2 turbo LoRAs, where they do harm; "none"; or "0,1,38-39"."""
+    text = text.strip().lower()
+    if text in ("", "none"):
+        return frozenset()
+    if text == "auto":
+        return frozenset((0, 1)) if str(meta.get("method", "")).startswith("dmd2") else frozenset()
+    found = set()
+    for part in text.replace(" ", "").split(","):
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        a, b = (int(m.group(1)), int(m.group(2) or m.group(1))) if m else (1, 0)
+        if not 0 <= a <= b <= 39:
+            raise ValueError(f"skip_layers: '{text}' is not understood. Write auto, none, or layers from 0 to 39 like 0,1 or 0-1,38-39.")
+        found.update(range(a, b + 1))
+    return frozenset(found)
+
+
 class RuntimeLoraBank:
     """Lossless unmerged runtime LoRA (full FP32 A/B on GPU — prevents BF16 rounding of tiny DMD2 deltas)."""
 
-    def __init__(self, lora_path: str, strength: float = 1.0, device: str = "cuda"):
+    # The weights the step adds a LoRA to. A file with anything else would run incomplete without a word.
+    USED = re.compile(r"block\.layers\.(\d+)\.(attention\.linear_(qkv|proj)|mlp\.((shared_|modality_)?(gate_up|down)_proj|(split|merge)_linear))\.weight")
+
+    def __init__(self, lora_path: str, strength: float = 1.0, device: str = "cuda", skip_layers: str = "none"):
         t0 = time.perf_counter()
         self.mods: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        self.on = True  # off: the step runs as if there were no LoRA
         with safe_open(lora_path, framework="pt", device="cpu") as sf:
             meta = sf.metadata() or {}
             rank = float(meta.get("lora_rank", 32.0))
             alpha = float(meta.get("lora_alpha", rank))
             self.scale = (alpha / rank) * strength
+            skip = layers_to_skip(skip_layers, meta)
+            left_out, unknown = set(), []
             for ka in sorted(k for k in sf.keys() if k.endswith(".lora_A")):
                 kb = ka[:-1] + "B"
                 wkey = ka[:-7] + ".weight"
+                known = self.USED.fullmatch(wkey)
+                if known is None:
+                    unknown.append(wkey)
+                    continue
+                if int(known.group(1)) in skip:
+                    left_out.add(int(known.group(1)))
+                    continue
                 A = sf.get_tensor(ka).to(device=device, dtype=torch.float32).contiguous()
                 B = sf.get_tensor(kb).to(device=device, dtype=torch.float32).contiguous()
                 self.mods[wkey] = (A, B)
+        if not self.mods:
+            raise ValueError(f"{os.path.basename(lora_path)} has nothing for MAGI-2's layers (or skip_layers leaves all of them out).")
+        if unknown:
+            print(f"[lora-rt] {len(unknown)} parts of this LoRA are not used here, for example {unknown[0]}", flush=True)
+        if left_out:
+            print(f"[lora-rt] left out: layers {', '.join(map(str, sorted(left_out)))}", flush=True)
         mb = sum((a.numel() + b.numel()) * 4 for a, b in self.mods.values()) / 1024**2
         print(
             f"[lora-rt] Loaded {len(self.mods)} runtime FP32 LoRA modules from {os.path.basename(lora_path)} "
@@ -528,7 +565,7 @@ class RuntimeLoraBank:
         return wkey in self.mods
 
     def add_chunk(self, wkey: str, x_c: torch.Tensor, out_c: torch.Tensor, mod_idx: int | None = None):
-        entry = self.mods.get(wkey)
+        entry = self.mods.get(wkey) if self.on else None
         if entry is None:
             return
         A, B = entry
@@ -1091,12 +1128,17 @@ class StreamingMagi2Win:
                             gu = fp8_dense.fp8_linear_chunked(xc, w_mgu[mi], sc_mgu[mi], None, 1, ch)
                         else:
                             gu = F.linear(xc, w_mgu[mi])
+                        if self.lora_bank is not None:
+                            self.lora_bank.add_chunk(gk_mgu, xc, gu, mod_idx=mi)
                         hm = _swiglu7_bf16(gu)
                         if sc_mdn is not None:
-                            mlp_out[st:ed].add_(fp8_dense.fp8_linear_chunked(hm, w_mdn[mi], sc_mdn[mi], None, 1, ch))
+                            mo = fp8_dense.fp8_linear_chunked(hm, w_mdn[mi], sc_mdn[mi], None, 1, ch)
                         else:
-                            mlp_out[st:ed].add_(F.linear(hm, w_mdn[mi]))
-                        del xc, gu, hm
+                            mo = F.linear(hm, w_mdn[mi])
+                        if self.lora_bank is not None:
+                            self.lora_bank.add_chunk(gk_mdn, hm, mo, mod_idx=mi)
+                        mlp_out[st:ed].add_(mo)
+                        del xc, gu, hm, mo
                     off += sz
                 del inp_n, w_mgu, w_mdn
 

@@ -22,6 +22,8 @@ FIELDS = {
     # LoRA
     "lora": "LoRAs in your model folder's loras folder, and files with 'magi' in the name from ComfyUI/models/loras. Press R after adding one.",
     "strength": "1.0 is what the turbo LoRA was made for. Lower = weaker, 0 = off.",
+    "skip_layers": "Layers of the model this LoRA leaves alone. auto: 0 and 1 for the DMD2 turbo LoRAs, where they spoil the picture. none: uses all of it. Or your own, like 0,1,38-39.",
+    "from_step": "The LoRA starts at this step. 1 = from the beginning. Later: the model lays out the scene by itself and the LoRA only finishes it.",
     # prompt
     "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow.",
     "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",
