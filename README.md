@@ -7,16 +7,23 @@ Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50
 - **Drafts:** look at several small versions with sound, finish only the one you like
 - **No pip packages:** ComfyUI's own Python has everything
 
+**[Install](#install)** · [Speed](#speed) · [Which cards?](#which-cards) · [Which experts?](#which-experts) · [Workflows](#workflows) · [Good to know](#good-to-know)
+
 Non-commercial use only, see [License](#license).
 
-## New in this version
+## New on January 2, 2027
 
-- **Second pass:** the film is drawn at `896x512`, sized up in latents and finished at 720p. 5 seconds at 25 fps take 5 min 17 s instead of 7 min 26 s, see [the second pass](#second-pass)
+- **720p in less time:** the [second pass](#second-pass) draws the film small, sizes it up in latents and finishes it at 720p. 5 seconds at 25 fps take **5 min 17 s** instead of 7 min 26 s
+- **Long films at 720p:** the second pass works in chunks that overlap, and every frame keeps the brightness and color of the small film
+- **Black stays black:** the upscaler could draw glittering patches into a completely black picture. These are now caught
 - **Character sheets cost less:** `sheet_background` can leave the empty black of a sheet out of the film model, and large sheets no longer run out of memory in the text encoder
-- **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
 - **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
 - **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts
+- **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
+
+<details><summary>New on January 1</summary>
+
 - **Small and big made anew** from the original weights: closer to them, same size and speed
 - **Mini experts:** 94 GB to read per step instead of 133 GB, see [Which experts?](#which-experts)
 - **Faster without turbo:** `more_skips` computes 10 of 16 steps
@@ -26,7 +33,9 @@ Non-commercial use only, see [License](#license).
 - **Text encoder in three sizes:** 56, 31 or 18 GB
 - **Enhance** turns a short idea into a full caption with a language model on your own PC
 - **No more typed paths:** every folder is a list of what is on your PC, with a Browse button
-- **Fixed:** strips of broken colour in films with a reference and a LoRA, and a reference picture flashing up as the first frame
+- **Fixed:** strips of broken color in films with a reference and a LoRA, and a reference picture flashing up as the first frame
+
+</details>
 
 ## Speed
 
@@ -48,16 +57,24 @@ Measured on one PC with one scene: RTX 5090 held at 450 W, one fast Gen5 SSD. Th
 
 ### Second pass
 
-For `1280x720` without a LoRA. [Download `wan2.2_latent_upscaler_v4_mamad8.safetensors`](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler/resolve/main/wan2.2_latent_upscaler_v4_mamad8.safetensors) (234 MB, by [Mamad8](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler)), put it into `ComfyUI/models/latent_upscale_models` and open `magi2_second_pass_720p.json`.
+For `1280x720` without a LoRA:
 
-| 5 seconds, `1280x720`, 25 fps, 16 steps of which 10 are computed | Whole film |
-| --- | --- |
-| All steps at 720p | 7 min 26 s |
-| **With the second pass** (3 steps, denoise 0.30) | **5 min 17 s** |
+1. [Download `wan2.2_latent_upscaler_v4_mamad8.safetensors`](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler/resolve/main/wan2.2_latent_upscaler_v4_mamad8.safetensors) (234 MB, by [Mamad8](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler))
+2. Put it into `ComfyUI/models/latent_upscale_models`
+3. Open `magi2_second_pass_720p.json`
 
-Loading and decoding included, small experts, same PC, one scene. The film turns out a little different from one drawn at 720p. `match_colors` was not there yet when this was measured; it adds a few seconds.
+`1280x720` or `720x1280` at 25 fps with small experts, 16 steps of which 10 are computed, then 3 steps at full size:
 
-**Longer films are finished in chunks** of about 5 seconds that overlap. They take every step together and are blended after each one, so there is no seam to cut at. In a 15-second film (small experts, 3 chunks) the second pass took 5 min 58 s. Two films have been made this way so far: that one, with hard cuts, and a 10-second single take (2 chunks, 10 min 15 s for the whole film, loading and decoding included).
+| Film | Chunks | Small film | Second pass | **Whole film** |
+| --- | --- | --- | --- | --- |
+| 5 s | 1 | not noted | not noted | **5 min 17 s** |
+| 10 s, one single take | 2 | 5 min 24 s | 3 min 27 s | **10 min 15 s** |
+| 12 s, one single take | 2 | 7 min 32 s | 4 min 52 s | **14 min 13 s** |
+| 15 s, six shots | 3 | 9 min 48 s | 5 min 58 s | not timed in one run |
+
+The whole film includes loading and decoding. 5 seconds with all steps at 720p took 7 min 26 s. One film each, on the same PC as above. The 5-second film was timed before `match_colors`, which adds a few seconds. A film turns out a little different from one drawn at 720p.
+
+**Longer films are finished in chunks** of about 5 seconds that overlap. They take every step together and are blended after each one.
 
 All of it is set on the **Latent Upscaler** node:
 
@@ -69,7 +86,7 @@ All of it is set on the **Latent Upscaler** node:
 | `chunking` | on | off: the whole film at once |
 | `chunk_seconds` | 5.5 | about how long a chunk is |
 | `overlap_seconds` | 0.8 | how much two chunks share |
-| `match_colors` | on | every frame keeps the brightness and color of the small film, so chunks do not drift apart. In the 15-second film the drift within a shot went from 6.6 to 0.2 (of 255) |
+| `match_colors` | on | every frame keeps the brightness and color of the small film, so chunks do not drift apart: in the 15-second film, 0.2 within a shot instead of 6.6 (of 255) |
 
 ### Long films
 
@@ -161,7 +178,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
 | **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise, first pass size, chunking and color matching are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (see [the second pass](#second-pass)) |
-| **Two-Stage Sampler** | Small steps first, then full size. Kept so that older workflows still open; use **Sampler** for new films |
+| **Two-Stage Sampler** | Small steps first, then full size. Kept for older workflows; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
 
@@ -169,7 +186,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 
 On **Omni Prompt + References**, click **Enhance** to preview an editable MAGI-2 caption. **Use prompt** applies it. **Undo** restores the original until you edit it. Queueing never calls the writer. Paste a SandAI T2V or I2V caption JSON object to use **Format JSON** offline.
 
-The **Writer** line on the node shows which language model does it. Leave it on *Whatever is running on this PC*, or choose basalt, LM Studio, Unsloth Studio, llama.cpp, Ollama, KoboldCpp, text-generation-webui, Jan, vLLM, an online one (OpenAI, Gemini, Claude, Grok, OpenRouter), or type your own address. Tested with basalt; the online ones have not been tried with a real key yet, so [tell us](https://github.com/sandpies/ComfyUI-MAGI2-Tied-Experts/issues) if one fails. The cog holds the address, the API key and a test. With an online writer your text is sent to that service; with one on this PC nothing leaves it. A writer on this PC shares the card: it uses the graphics card in turns with MAGI-2: Enhance waits for a running render, and the writer is asked to unload before the next one. The writer receives the brief, timing, aspect ratio and reference roles, notes and sound settings. Media stays on the board.
+The **Writer** line on the node shows which language model does it. Leave it on *Whatever is running on this PC*, or choose basalt, LM Studio, Unsloth Studio, llama.cpp, Ollama, KoboldCpp, text-generation-webui, Jan, vLLM, an online one (OpenAI, Gemini, Claude, Grok, OpenRouter), or type your own address. Tested with basalt; the online ones have not been tried with a real key yet, so [tell us](https://github.com/sandpies/ComfyUI-MAGI2-Tied-Experts/issues) if one fails. The cog holds the address, the API key and a test. With an online writer your text is sent to that service; with one on this PC nothing leaves it. A writer on this PC takes turns with MAGI-2 on the graphics card: Enhance waits for a running render, and the writer is asked to unload before the next one. The writer receives the brief, timing, aspect ratio and reference roles, notes and sound settings. Media stays on the board.
 
 With references the caption comes as plain sections (CINEMATOGRAPHY, SCENE, PERFORMANCE, SOUND), without them in MAGI-2's own layout with # headings: leave those in.
 
