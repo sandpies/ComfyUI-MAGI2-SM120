@@ -77,20 +77,22 @@ def second_order(t, past: list[int], to: int) -> np.ndarray:
 
 
 class Jump:
-    """Best mix for one jump over all films, and what it leaves. ``hold`` pulls it to the textbook mix: few films say little."""
+    """Best mix for one jump over all films, and what it leaves. The mix always covers the whole jump (it adds up to its
+    length), so the worst it can do is Euler. ``hold`` pulls it back to Euler: few films say little."""
 
     def __init__(self, films, hold):
         self.films, self.hold, self.seen = films, hold, {}
 
     def mix(self, past: tuple, to: int):
         if (past, to) not in self.seen:
-            idx, A, b, c0 = list(past), 0.0, 0.0, None
+            A, b, m = 0.0, 0.0, len(past) - 1; far = self.films[0][1][past[0]:to].sum()
             for t, h, g in self.films:
-                want = np.zeros(len(h)); want[past[0]:to] = h[past[0]:to]
-                A = A + g[np.ix_(idx, idx)]; b = b + g[idx] @ want
-                c0 = second_order(t, idx, to)
-            lam = self.hold * np.trace(A) / len(idx)
-            c = np.linalg.solve(A + lam * np.eye(len(idx)), b + lam * c0)
+                turn = np.zeros((m, len(h)))  # one row per older answer: that answer minus the newest
+                turn[range(m), list(past[1:])] = 1.0; turn[:, past[0]] = -1.0
+                left = np.zeros(len(h)); left[past[0]:to] = h[past[0]:to]; left[past[0]] -= far  # what Euler misses
+                A = A + turn @ g @ turn.T; b = b + turn @ g @ left
+            d = np.linalg.solve(A + np.diag(self.hold * np.diag(A) + 1e-12), b) if m else np.zeros(0)
+            c = np.array([far - d.sum(), *d])
             self.seen[past, to] = c, sum(float(e @ g @ e) for _, h, g in self.films for e in [_miss(h, past, to, c)])
         return self.seen[past, to]
 
@@ -104,15 +106,16 @@ def _pasts(stops, k):
     return tuple(stops[k - j] for j in range(min(k + 1, DEPTH)))
 
 
-def fit(tables: list[dict], passes: int = 8, hold: float = 0.02) -> dict:
-    """The best steps to ask at, and the mixes, over these films."""
+def fit(tables: list[dict], passes: int = 8, hold: float = 0.05, first: int = 1) -> dict:
+    """The best steps to ask at, and the mixes, over these films. ``first``: that many steps at the start are never skipped;
+    an early miss sends the film another way, and the tables cannot show that (rain street, 2027-01-01)."""
     n = len(tables[0]["times"][0]) - 1
     if any(t["times"] != tables[0]["times"] for t in tables):
         raise ValueError("films with different step times cannot be tuned together")
     jumps = [Jump([_whole(t, kind) for t in tables], hold) for kind in (0, 1)]
     best = None
-    for rest in itertools.combinations(range(1, n), passes - 1):
-        stops, left = (0, *rest), 0.0
+    for rest in itertools.combinations(range(first, n), passes - first):
+        stops, left = (*range(first), *rest), 0.0
         for k in range(passes):
             to = stops[k + 1] if k + 1 < passes else n
             left += sum(j.mix(_pasts(stops, k), to)[1] for j in jumps)
