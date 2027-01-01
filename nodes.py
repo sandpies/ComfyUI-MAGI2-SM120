@@ -7,6 +7,7 @@ import functools
 import gc
 import importlib.metadata
 import io
+import json
 import math
 import os
 import sys
@@ -33,7 +34,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, omni_refs, pick_paths, ref_prune, scribe, tooltips
+from . import drafts, omni_refs, pick_paths, ref_prune, scribe, step_plan as plans, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -815,6 +816,41 @@ def _refiner_ready(engine, resolution: str, fps: float) -> None:
         raise ValueError("The Refiner needs these files, which are not there yet:\n" + "\n".join(lost))
 
 
+PLAN_OFF = "Off"
+
+
+def _plan_files() -> dict[str, str]:
+    """name -> path: the tuned step plans in the model folder's step_plans."""
+    folder = os.path.join(gwin.C_ROOT, "step_plans")
+    return {f[:-5]: os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".json")} if os.path.isdir(folder) else {}
+
+
+def _plan(name: str, steps: int, engine):
+    """The chosen step plan, or None. Says what does not fit before the first step."""
+    if name == PLAN_OFF:
+        return None
+    path = _plan_files().get(name)
+    if path is None:
+        raise ValueError(f"Step plan not found: {name}")
+    with open(path, encoding="utf-8") as f:
+        plan = json.load(f)
+    if steps != plan["steps"]:
+        raise ValueError(f"The step plan {name} is made for {plan['steps']} steps. Set steps to {plan['steps']}, or the step plan to Off.")
+    if engine.lora:
+        raise ValueError("A step plan is tuned without a LoRA. Set the step plan to Off, or take the LoRA out.")
+    return plan
+
+
+def _keep_notes(notes, name: str, film, seed: int, resolution: str) -> None:
+    """Small tables for tuning step plans, only when the model folder has a step_notes folder. Never costs a film."""
+    try:
+        t0 = time.perf_counter()
+        path = plans.save(notes.folder, name, notes.table(), seed=seed, resolution=resolution, fps=film.fps, frames=film.T, grid=[film.H, film.W])
+        print(f"[magi2-node] step notes: {path} ({time.perf_counter() - t0:.1f}s)", flush=True)
+    except Exception as e:  # noqa: BLE001  the film is done and matters more
+        print(f"[magi2-node] step notes left out: {e}", flush=True)
+
+
 class Magi2SM120Sampler(v3.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -838,6 +874,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 v3.Combo.Input("decoder", options=[wan_decode.TURBO, wan_decode.WAN], default=wan_decode.TURBO, optional=True),
                 v3.Combo.Input("refiner", options=[REFINER_OFF, REFINER_CLEAN, REFINER_ON], default=REFINER_OFF, optional=True),
                 v3.Boolean.Input("more_skips", default=True, tooltip="Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide.", optional=True),
+                v3.Combo.Input("step_plan", options=[PLAN_OFF, *_plan_files()], default=PLAN_OFF, optional=True, advanced=True),
             ],
             outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
         ))
@@ -860,28 +897,40 @@ class Magi2SM120Sampler(v3.ComfyNode):
         decoder: str = wan_decode.TURBO,
         refiner: str = REFINER_OFF,
         more_skips: bool = True,
+        step_plan: str = PLAN_OFF,
     ):
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
         film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, 1.0)
-        bar = comfy.utils.ProgressBar(steps)
-        reused = ts_core.reused(steps) if more_skips else frozenset()
-        name = "full_" + drafts.digest([film.about, seed, *([sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
+        plan = _plan(step_plan, steps, engine)
+        bar = comfy.utils.ProgressBar(len(plan["stops"]) if plan else steps)
+        reused = ts_core.reused(steps) if more_skips and not plan else frozenset()
+        name = "full_" + drafts.digest([film.about, seed, *([plan] if plan else [sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
         got = film.store.load(name, "video", "audio")
         if got is not None:
             print("[magi2-node] all steps: kept from before, only decoding", flush=True)
             bar.update(steps)
             video, audio = got["video"], got["audio"]
         else:
-            forward = film.forward(film.H, film.W, bar, 0.0 if reused else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
+            forward = film.forward(film.H, film.W, bar, 0.0 if reused or plan else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
             sched = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
             video = sample_noise((1, 48, film.T, film.H, film.W), seed=seed, stream="base_video", device=film.dev)[0]
             audio = sample_noise((1, film.A, 64), seed=seed, stream="base_audio", device=film.dev)[0]
             t0 = time.perf_counter()
-            video, audio = ts_core.run_draft(forward, video, audio, _shift(sched, 7.0), _shift(sched, 3.0))
+            v_ts, a_ts = _shift(sched, 7.0), _shift(sched, 3.0)
+            notes, folder = None, os.path.join(engine.settings["c_root"], "step_notes")
+            if plan:
+                video, audio = plans.run(forward, video, audio, v_ts, a_ts, plan)
+            else:
+                if os.path.isdir(folder) and not engine.lora and steps == 16 and (reused or fbc_v_thresh <= 0):  # the step cache would skip unseen
+                    notes = plans.Notes(v_ts, a_ts, reused)
+                    notes.folder, forward = folder, notes.watch(forward)
+                video, audio = ts_core.run_draft(forward, video, audio, v_ts, a_ts)
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
-            skips = len(reused) or _ENGINE_CACHE["engine"].total_skips
-            print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})", flush=True)
+            skips = steps - len(plan["stops"]) if plan else len(reused) or _ENGINE_CACHE["engine"].total_skips
+            print(f"[magi2-node] Denoised {resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
+            if notes:
+                _keep_notes(notes, name, film, seed, resolution)
         if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
         if refiner == REFINER_CLEAN:
