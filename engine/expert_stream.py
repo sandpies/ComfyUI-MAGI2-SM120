@@ -47,6 +47,11 @@ def read_unit(reads, slot, start: int) -> list[tuple[int, int, int]]:
     if len(reads) > 8:  # only PairedFiles: whole pages, already in the order of the block. Many reads at a time, one copy
         wio.read_many([(r.path, r.offset, r.length, slot.buf.ptr + start + r.at) for r in reads], SMALL, MANY)
         return [(start, 0, max(r.at + r.length for r in reads))]
+    return read_apart(reads, slot, start)
+
+
+def read_apart(reads, slot, start: int) -> list[tuple[int, int, int]]:
+    """One place in the slot for every read, in their order, however many there are."""
     out = []
     for r in reads:
         skip = r.offset % PAGE

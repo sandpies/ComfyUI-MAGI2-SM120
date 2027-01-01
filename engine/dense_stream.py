@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from expert_files import Read
-from expert_stream import read_unit, room_for
+from expert_stream import read_apart, room_for
 
 
 class DenseStream:
@@ -24,7 +24,7 @@ class DenseStream:
         self.current = {}
 
     def _load(self, keys, slot):
-        spans = read_unit((self.reads[k] for k in keys), slot, 0)
+        spans = read_apart((self.reads[k] for k in keys), slot, 0)
         return {k: slot.raw_t[start:start + n].view(self.entries[k]["type"]).view(self.entries[k]["shape"])
                 for k, (start, _, n) in zip(keys, spans)}
 
