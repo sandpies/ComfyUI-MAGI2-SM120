@@ -30,11 +30,15 @@ Return only a JSON object of this form:
 "sound":"one sound that belongs to this action","lines":[{"person":1,"text":"the exact words","delivery":"voice and tone","start_seconds":3.4,"end_seconds":4.4}],"end_seconds":2.5}]}
 Beats are parts of time in order, 2 to 4 seconds each: a clip of 5 seconds has two, or three when the brief has three steps. At most ten.
 A new step of the brief is a new beat: walking up is one, stopping and speaking is the next.
+MAGI-2 cuts hard to a new shot where a beat does not go on from the one before. So every beat begins exactly where the last one ended:
+same place, same posture, same direction, same shot size and the same light, and its action says how the body gets from there to the
+new one. Nobody is suddenly somewhere else, and the camera glides on from where it was. If the brief asks for no cut, camera says that
+it is one unbroken take. Only a cut the brief asks for may break this.
 Keep track of where the body faces. Whoever already comes toward the camera does not turn to it: they stop, or only lift the eyes to
 the lens. Write a turn only if the brief has one, or if the person faced away before, and then slow and small, with the arms close to the body. Every beat has its numeric end_seconds, the last one is the clip duration.
 people lists every person or animal you see once. person is their number in that list, 0 for a voice nobody is seen speaking.
 hands names both hands of a person in every beat, also the one that does nothing: her left hand pushes her hair back, her right arm
-hangs at her side. Never leave open which hand it is, and name the finger if one finger does something. The action and hands must agree.
+hangs at her side. Never leave open which hand it is, and name the finger if one finger does something. The action and the description name the same hand: her right hand, never one hand or a hand.
 A hand or arm that is out of the picture is left out. For an animal hands is empty.
 Time is short: 5 seconds hold one big movement, one small one and one short line. Keep every step of the brief, but never add one:
 what you fill in is how something is done, not a further action. Give the biggest movement the longest beat.
