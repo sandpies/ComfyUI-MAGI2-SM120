@@ -9,6 +9,7 @@ import importlib.metadata
 import io
 import math
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -132,6 +133,34 @@ class _LineFilter(io.TextIOBase):
 
     def flush(self):
         self.out.flush()
+
+
+class _StepLabel(_LineFilter):
+    """Puts the name of the step in front of the engine's own line about it, which only knows a running number."""
+
+    def __init__(self, out, label: str):
+        super().__init__(out)
+        self.label = label
+
+    def write(self, text):
+        *lines, self.rest = (self.rest + text).split("\n")
+        for line in lines:
+            self.out.write(re.sub(r"^\[step +\d+\]", lambda _: f"[{self.label}]", line) + "\n")
+        return len(text)
+
+
+@contextlib.contextmanager
+def _named(label: str):
+    if not label:
+        yield
+        return
+    out = _StepLabel(sys.stdout, label)
+    try:
+        with contextlib.redirect_stdout(out):
+            yield
+    finally:
+        if out.rest:
+            out.out.write(out.rest)
 
 
 @contextlib.contextmanager
@@ -1062,11 +1091,12 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None):
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None):
         """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
         ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
         ``at``: counted as this step of the film (the first ones read more of the picture than the later ones).
-        ``frames``: only these latent frames (from, to), at their own time in the film, with the whole prompt, sound and references."""
+        ``frames``: only these latent frames (from, to), at their own time in the film, with the whole prompt, sound and references.
+        ``label``: what the console calls a step, from its number in this pass (0, 1, ...)."""
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
@@ -1096,7 +1126,8 @@ class _Film:
                     bank.on = count >= lora_from
                     if count == lora_from:  # never compare with a step the LoRA was not in
                         engine.prev_l1_vid = engine.prev_l1_aud = None
-                out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
+                with _named(label(count) if label else ""):
+                    out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
             count += 1
             bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
             return out
@@ -1140,9 +1171,11 @@ class _Film:
         if cut:
             bar.total += steps * (len(parts) - 1)
             print(f"[magi2-2nd-pass] {len(parts)} chunks of {(4 * parts[0][1] - 3) / self.fps:.1f} s, blended after every step", flush=True)
-            forward = film_chunks.together(parts, [self.forward(self.H, self.W, bar, from_noise=False, at=5, frames=p) for p in parts])
+            forward = film_chunks.together(parts, [
+                self.forward(self.H, self.W, bar, from_noise=False, at=5, frames=p, label=lambda i, k=k: f"2nd pass {i + 1}/{steps}, chunk {k + 1}/{len(parts)}")
+                for k, p in enumerate(parts)])
         else:
-            forward = self.forward(self.H, self.W, bar, from_noise=False, at=5)
+            forward = self.forward(self.H, self.W, bar, from_noise=False, at=5, label=lambda i: f"2nd pass {i + 1}/{steps}")
         noise = sample_noise((1, 48, self.T, self.H, self.W), seed=seed, stream="light_video", device=self.dev)[0].float()
         hiss = sample_noise((1, self.A, 64), seed=seed, stream="light_audio", device=self.dev)[0].float()
         video = ts_core.second_pass(forward, base, noise, audio.to(self.dev).float(), hiss, steps, denoise)
