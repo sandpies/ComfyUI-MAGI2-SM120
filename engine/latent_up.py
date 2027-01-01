@@ -156,6 +156,28 @@ def enlarge(film, height: int, width: int, net: Net, vae, stop=lambda: None) -> 
     return ((mu - mean.float().view(1, -1, 1, 1, 1)) * scale.float().view(1, -1, 1, 1, 1))[0]
 
 
+VERSION = 2  # counts up when the same film comes out differently: saved second passes are then made again
+
+
+@torch.no_grad()
+def calm(film, large) -> tuple[torch.Tensor, int]:
+    """The upscaler can draw glittering patches into a picture that is completely black. Nothing in a flat place needs sharpening, so where the
+    result strays far from plainly enlarged latents although the film is flat there, the plain ones are used. -> (latents, how many places).
+    Measured on 550,000 places of two films: normal ones stray up to 0.4 where it is flattest and never cross the line, the patches up to 2.0."""
+    found = 0
+    near = lambda x: F.avg_pool2d(x, 5, 1, 2, count_include_pad=False)  # noqa: E731
+    for t in range(large.shape[1]):
+        plain = F.interpolate(film[:, t][None].to(large.device, torch.float32), large.shape[2:], mode="bilinear", align_corners=False)
+        stray = (large[:, t][None].float() - plain).pow(2).mean(1, keepdim=True).sqrt()
+        detail = (near(plain**2) - near(plain) ** 2).clamp(min=0).mean(1, keepdim=True).sqrt()
+        wrong = (stray > 0.2 + 5 * detail).float()
+        if n := int(wrong.sum()):
+            found += n
+            fade = F.avg_pool2d(F.max_pool2d(wrong, 9, 1, 4), 5, 1, 2, count_include_pad=False)  # the glow around a patch goes too
+            large[:, t] = (large[:, t].float() + (plain - large[:, t][None].float())[0] * fade[0]).to(large.dtype)
+    return large, found
+
+
 def sized_up(film, height: int, width: int, file: str, vae_file: str, device, stop=lambda: None) -> torch.Tensor:
     from inference.model.vae2_2 import get_vae2_2
     for kind in (torch.bfloat16, torch.float32):
@@ -167,5 +189,8 @@ def sized_up(film, height: int, width: int, file: str, vae_file: str, device, st
             gc.collect()
             torch.cuda.empty_cache()
         if torch.isfinite(out).all():
+            out, found = calm(film, out)
+            if found:
+                print(f"[magi2-2nd-pass] the upscaler drew patches into flat black or plain areas: {found} places put right", flush=True)
             return out
     raise RuntimeError("The film came out broken when it was sized up: not a number in it. Draw it again.")

@@ -1156,7 +1156,7 @@ class _Film:
         upscaler, steps, denoise = how[:3]
         parts = film_chunks.plan(self.T, self.fps, how.chunk_seconds, how.overlap_seconds) if how.chunking else [(0, self.T)]
         cut = [parts] if len(parts) > 1 else []
-        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler), *cut], 8)}"
+        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler), latent_up.VERSION, *cut], 8)}"
         got = self.store.load(name, "video")
         if got is not None:
             print("[magi2-2nd-pass] kept from before", flush=True)

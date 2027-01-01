@@ -57,7 +57,7 @@ For `1280x720` without a LoRA. [Download `wan2.2_latent_upscaler_v4_mamad8.safet
 
 Loading and decoding included, small experts, same PC, one scene. The film turns out a little different from one drawn at 720p. `match_colors` was not there yet when this was measured; it adds a few seconds.
 
-**Longer films are finished in chunks** of about 5 seconds that overlap. They take every step together and are blended after each one, so there is no seam to cut at. In a 15-second film (small experts, 3 chunks) the second pass took 5 min 58 s. Only one film has been made this way so far, and it had hard cuts; one long take is not tested yet.
+**Longer films are finished in chunks** of about 5 seconds that overlap. They take every step together and are blended after each one, so there is no seam to cut at. In a 15-second film (small experts, 3 chunks) the second pass took 5 min 58 s. Two films have been made this way so far: that one, with hard cuts, and a 10-second single take (2 chunks, 10 min 15 s for the whole film, loading and decoding included).
 
 All of it is set on the **Latent Upscaler** node:
 
