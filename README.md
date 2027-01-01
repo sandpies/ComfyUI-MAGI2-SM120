@@ -55,7 +55,21 @@ For `1280x720` without a LoRA. [Download `wan2.2_latent_upscaler_v4_mamad8.safet
 | All steps at 720p | 7 min 26 s |
 | **With the second pass** (3 steps, denoise 0.30) | **5 min 17 s** |
 
-Loading and decoding included, small experts, same PC, one scene. The film turns out a little different from one drawn at 720p. The second pass needs as much card memory as 720p itself, and has only been run on 5-second films so far.
+Loading and decoding included, small experts, same PC, one scene. The film turns out a little different from one drawn at 720p. `match_colors` was not there yet when this was measured; it adds a few seconds.
+
+**Longer films are finished in chunks** of about 5 seconds that overlap. They take every step together and are blended after each one, so there is no seam to cut at. In a 15-second film (small experts, 3 chunks) the second pass took 5 min 58 s. Only one film has been made this way so far, and it had hard cuts; one long take is not tested yet.
+
+All of it is set on the **Latent Upscaler** node:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `second_steps` | 3 | steps at full size |
+| `denoise` | 0.30 | how much is drawn again: 0.20 goes with 2 steps, 0.30 with 3 |
+| `first_pass_size` | 0.70 | size of the first pass, compared with 720p |
+| `chunking` | on | off: the whole film at once |
+| `chunk_seconds` | 5.5 | about how long a chunk is |
+| `overlap_seconds` | 0.8 | how much two chunks share |
+| `match_colors` | on | every frame keeps the brightness and color of the small film, so chunks do not drift apart. In the 15-second film the drift within a shot went from 6.6 to 0.2 (of 255) |
 
 ### Long films
 
@@ -146,7 +160,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
-| **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise and first pass size are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (see [the second pass](#second-pass)) |
+| **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise, first pass size, chunking and color matching are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (see [the second pass](#second-pass)) |
 | **Two-Stage Sampler** | Small steps first, then full size. Kept so that older workflows still open; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |

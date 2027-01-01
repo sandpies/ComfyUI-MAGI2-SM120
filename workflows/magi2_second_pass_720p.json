@@ -300,7 +300,7 @@
       ],
       "size": [
         320,
-        150
+        250
       ],
       "flags": {},
       "order": 2,
@@ -322,7 +322,11 @@
         "wan2.2_latent_upscaler_v4_mamad8.safetensors",
         3,
         0.3,
-        0.7
+        0.7,
+        true,
+        5.5,
+        0.8,
+        true
       ],
       "title": "Latent Upscaler · 2nd pass",
       "color": "#5c3f1c",

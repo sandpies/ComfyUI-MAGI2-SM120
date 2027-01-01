@@ -40,6 +40,7 @@ import magi2_refiner as refiner_core
 import model_check
 import prompt_cache_key as pck
 import text_stream
+import film_chunks
 import latent_up
 import two_stage_core as ts_core
 import wan_decode
@@ -354,6 +355,10 @@ class SecondPass(NamedTuple):
     steps: int
     denoise: float
     size: float  # of the first pass, 1.0 = as large as the finished film
+    chunking: bool = True  # a long film in overlapping chunks
+    chunk_seconds: float = film_chunks.SECONDS
+    overlap_seconds: float = film_chunks.OVERLAP
+    match_colors: bool = True  # every frame at the brightness and colour of the small film
 
 
 class Magi2SM120LatentUpscaler(v3.ComfyNode):
@@ -370,16 +375,22 @@ class Magi2SM120LatentUpscaler(v3.ComfyNode):
                 v3.Int.Input("second_steps", default=3, min=1, max=8),
                 v3.Float.Input("denoise", default=0.30, min=0.05, max=0.80, step=0.05),
                 v3.Float.Input("first_pass_size", default=0.70, min=0.50, max=0.90, step=0.05),
+                v3.Boolean.Input("chunking", default=True),
+                v3.Float.Input("chunk_seconds", default=film_chunks.SECONDS, min=3.0, max=15.0, step=0.5),
+                v3.Float.Input("overlap_seconds", default=film_chunks.OVERLAP, min=0.4, max=1.5, step=0.1),
+                v3.Boolean.Input("match_colors", default=True),
             ],
             outputs=[UPSCALER.Output("latent_upscaler", display_name="latent_upscaler")],
         ))
 
     @classmethod
-    def execute(cls, upscaler: str, second_steps: int = 3, denoise: float = 0.30, first_pass_size: float = 0.70):
+    def execute(cls, upscaler: str, second_steps: int = 3, denoise: float = 0.30, first_pass_size: float = 0.70, chunking: bool = True,
+                chunk_seconds: float = film_chunks.SECONDS, overlap_seconds: float = film_chunks.OVERLAP, match_colors: bool = True):
         path = _upscaler_files().get(upscaler)
         if path is None:
             raise ValueError(latent_up.WANTED)
-        return v3.NodeOutput(SecondPass(path, int(second_steps), round(float(denoise), 3), round(float(first_pass_size), 3)))
+        return v3.NodeOutput(SecondPass(path, int(second_steps), round(float(denoise), 3), round(float(first_pass_size), 3),
+                                        bool(chunking), float(chunk_seconds), float(overlap_seconds), bool(match_colors)))
 
 
 NVFP4 = "NVFP4"
@@ -957,13 +968,14 @@ class Magi2SM120Sampler(v3.ComfyNode):
             film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
             skips = steps - len(plan["stops"]) if plan else len(reused) or _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {f'{film.dw * 16} x {film.dh * 16}' if small else resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
+        like = video if small and latent_upscaler.match_colors else None
         if small:
             video = film.second_pass(name, video, audio, seed, bar, latent_upscaler)
         if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
         if refiner == REFINER_CLEAN:
             film.fps, film.every = 12.5, 2  # the pictures the Refiner adds in between smear in fast scenes: only the film's own are shown
-        return film.result(video, audio, out_mp4, decoder)
+        return film.result(video, audio, out_mp4, decoder, like)
 
 
 # ---------------------------------------------------------------------------
@@ -1016,6 +1028,17 @@ def _look_of(engine: EngineHandle) -> list:
 
 
 
+def _only_frames(seq: Sequence, a: int, b: int) -> None:
+    """Leaves only the latent frames a to b of the film in the sequence. Everything that stays keeps its place in time."""
+    T, H, W = seq.grid
+    rows = torch.ones(seq.total, dtype=torch.bool, device=seq.static_x.device)
+    rows[: seq.V] = False
+    rows[a * H * W : b * H * W] = True
+    gone = (T - (b - a)) * H * W
+    seq.static_x, seq.modality, seq.coords = seq.static_x[rows], seq.modality[rows], seq.coords[rows]
+    seq.grid, seq.V, seq.valid, seq.total = (b - a, H, W), seq.V - gone, seq.valid - gone, seq.total - gone
+
+
 class _Film:
     """One prompt with one set of film settings: draws drafts by seed and finishes them."""
 
@@ -1039,15 +1062,18 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0):
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None):
         """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
         ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
-        ``at``: counted as this step of the film (the first ones read more of the picture than the later ones)."""
+        ``at``: counted as this step of the film (the first ones read more of the picture than the later ones).
+        ``frames``: only these latent frames (from, to), at their own time in the film, with the whole prompt, sound and references."""
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
         if self.cond.get("ref_keep"):
             ref_prune.trim(seq, self.cond["ref_keep"], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
+        if frames:
+            _only_frames(seq, *frames)
         gc.collect()  # a film that failed before this one can still hold half the card
         torch.cuda.empty_cache()
         engine = self.handle.ready(seq.valid)
@@ -1063,12 +1089,14 @@ class _Film:
 
         def step(video, tv, audio, ta):
             nonlocal count, out
+            if frames:
+                engine.step_idx = at + count  # the other chunks of this step have counted too
             if count not in reused:
                 if bank:
                     bank.on = count >= lora_from
                     if count == lora_from:  # never compare with a step the LoRA was not in
                         engine.prev_l1_vid = engine.prev_l1_aud = None
-                out = seq.forward(engine, video, torch.full((self.T,), tv), audio, audio_t=ta)
+                out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
             count += 1
             bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
             return out
@@ -1094,8 +1122,10 @@ class _Film:
 
     def second_pass(self, name: str, video, audio, seed: int, bar, how: SecondPass) -> torch.Tensor:
         """The small film at full size: sized up in latents, then its last steps once more at full size. The sound stays as it is."""
-        upscaler, steps, denoise, _ = how
-        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler)], 8)}"
+        upscaler, steps, denoise = how[:3]
+        parts = film_chunks.plan(self.T, self.fps, how.chunk_seconds, how.overlap_seconds) if how.chunking else [(0, self.T)]
+        cut = [parts] if len(parts) > 1 else []
+        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler), *cut], 8)}"
         got = self.store.load(name, "video")
         if got is not None:
             print("[magi2-2nd-pass] kept from before", flush=True)
@@ -1107,7 +1137,12 @@ class _Film:
         base = latent_up.sized_up(video, self.H, self.W, upscaler, os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev,
                                   comfy.model_management.throw_exception_if_processing_interrupted)
         t1 = time.perf_counter()
-        forward = self.forward(self.H, self.W, bar, from_noise=False, at=5)
+        if cut:
+            bar.total += steps * (len(parts) - 1)
+            print(f"[magi2-2nd-pass] {len(parts)} chunks of {(4 * parts[0][1] - 3) / self.fps:.1f} s, blended after every step", flush=True)
+            forward = film_chunks.together(parts, [self.forward(self.H, self.W, bar, from_noise=False, at=5, frames=p) for p in parts])
+        else:
+            forward = self.forward(self.H, self.W, bar, from_noise=False, at=5)
         noise = sample_noise((1, 48, self.T, self.H, self.W), seed=seed, stream="light_video", device=self.dev)[0].float()
         hiss = sample_noise((1, self.A, 64), seed=seed, stream="light_audio", device=self.dev)[0].float()
         video = ts_core.second_pass(forward, base, noise, audio.to(self.dev).float(), hiss, steps, denoise)
@@ -1223,10 +1258,14 @@ class _Film:
 
         return self.result(video, draft["audio"], out_mp4, decoder)
 
-    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO) -> v3.NodeOutput:
-        """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4."""
+    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO, like=None) -> v3.NodeOutput:
+        """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4. ``like``: the small film whose brightness and colour it keeps."""
         gwin_paths(self.handle.settings)
+        levels = None if like is None else torch.stack([p.mean(dim=(0, 1)) for p in self.frames(like)])  # the fast decoder: the same levels, sooner
         images = self.frames(video, decoder)
+        if levels is not None:
+            film_chunks.match_levels(images, levels)
+            print("[magi2-2nd-pass] brightness and color matched to the small film", flush=True)
         wav, sr = self.sound(audio)
         mp4_out = out_mp4.strip()
         if mp4_out:
