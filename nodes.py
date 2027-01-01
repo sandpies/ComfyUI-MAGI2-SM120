@@ -40,7 +40,7 @@ import magi2_refiner as refiner_core
 import model_check
 import prompt_cache_key as pck
 import text_stream
-import enlarge
+import latent_up
 import two_stage_core as ts_core
 import wan_decode
 from inference.common.magi2_config import DataProxyConfig
@@ -304,6 +304,7 @@ def _lora_files() -> dict[str, str]:
 
 
 ENGINE, COND, DRAFT = v3.Custom("MAGI2_ENGINE"), v3.Custom("MAGI2_COND"), v3.Custom("MAGI2_DRAFT")
+UPSCALER = v3.Custom("MAGI2_UPSCALER")
 
 
 class Magi2SM120LoraLoader(v3.ComfyNode):
@@ -335,6 +336,50 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
         if abs(strength) < 1e-6:
             return v3.NodeOutput(engine)
         return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step))))
+
+
+def _upscaler_files() -> dict[str, str]:
+    """name -> path: the files in ComfyUI's latent_upscale_models folder that fit MAGI-2."""
+    try:
+        names = folder_paths.get_filename_list("latent_upscale_models")
+    except KeyError:  # a ComfyUI that does not know this folder yet
+        folder_paths.add_model_folder_path("latent_upscale_models", os.path.join(folder_paths.models_dir, "latent_upscale_models"))
+        names = folder_paths.get_filename_list("latent_upscale_models")
+    paths = {n: folder_paths.get_full_path("latent_upscale_models", n) for n in names}
+    return {n: p for n, p in paths.items() if p and latent_up.fits(p)}
+
+
+class SecondPass(NamedTuple):
+    path: str
+    steps: int
+    denoise: float
+    size: float  # of the first pass, 1.0 = as large as the finished film
+
+
+class Magi2SM120LatentUpscaler(v3.ComfyNode):
+    """The second pass, with everything there is to set. Wired into the sampler = on, bypassed = off."""
+
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120LatentUpscaler",
+            display_name="MAGI-2 Latent Upscaler (2nd pass)",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                v3.Combo.Input("upscaler", options=list(_upscaler_files()) or [latent_up.NONE]),
+                v3.Int.Input("second_steps", default=3, min=1, max=8),
+                v3.Float.Input("denoise", default=0.30, min=0.05, max=0.80, step=0.05),
+                v3.Float.Input("first_pass_size", default=0.70, min=0.50, max=0.90, step=0.05),
+            ],
+            outputs=[UPSCALER.Output("latent_upscaler", display_name="latent_upscaler")],
+        ))
+
+    @classmethod
+    def execute(cls, upscaler: str, second_steps: int = 3, denoise: float = 0.30, first_pass_size: float = 0.70):
+        path = _upscaler_files().get(upscaler)
+        if path is None:
+            raise ValueError(latent_up.WANTED)
+        return v3.NodeOutput(SecondPass(path, int(second_steps), round(float(denoise), 3), round(float(first_pass_size), 3)))
 
 
 NVFP4 = "NVFP4"
@@ -805,8 +850,6 @@ async def _compose_route(request):
         return web.json_response({"error": str(e)}, status=400)
 
 
-PASS_OFF, PASS_LIGHT = "Off", "Draw small, enlarge, 1 light step"
-SMALL, LIGHT_T = 0.705, 0.4  # 720p from 896 x 512 | how far the light step goes back into the noise
 REFINER_OFF, REFINER_CLEAN, REFINER_ON = "Off", "1080p, 12.5 fps (1 step)", "1080p, 25 fps (1 step)"
 
 
@@ -856,7 +899,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 v3.Combo.Input("refiner", options=[REFINER_OFF, REFINER_CLEAN, REFINER_ON], default=REFINER_OFF, optional=True),
                 v3.Boolean.Input("more_skips", default=True, tooltip="Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide.", optional=True),
                 v3.Combo.Input("step_plan", options=[PLAN_OFF, PLAN_EIGHT], default=PLAN_OFF, optional=True),
-                v3.Combo.Input("second_pass", options=[PASS_OFF, PASS_LIGHT], default=PASS_OFF, optional=True),
+                UPSCALER.Input("latent_upscaler", optional=True),
             ],
             outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
         ))
@@ -880,19 +923,19 @@ class Magi2SM120Sampler(v3.ComfyNode):
         refiner: str = REFINER_OFF,
         more_skips: bool = True,
         step_plan: str = PLAN_OFF,
-        second_pass: str = PASS_OFF,
+        latent_upscaler: SecondPass | None = None,
     ):
-        small = second_pass != PASS_OFF
+        small = latent_upscaler is not None
         if small and resolution != "720p":
-            raise ValueError("second_pass draws a small film and enlarges it to 720p. Set resolution to 720p, or second_pass to Off.")
+            raise ValueError("The second pass makes a 720p film. Set resolution to 720p, or bypass the MAGI-2 Latent Upscaler node.")
         if small and refiner != REFINER_OFF:
-            raise ValueError("second_pass and refiner both redraw the finished film. Use one of them and set the other to Off.")
+            raise ValueError("The second pass and the Refiner both redraw the finished film. Set refiner to Off, or bypass the MAGI-2 Latent Upscaler node.")
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
-        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, SMALL if small else 1.0)
+        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, latent_upscaler.size + 0.005 if small else 1.0)
         plan = _plan(step_plan, steps, engine)
         todo = len(plan["stops"]) if plan else steps
-        bar = comfy.utils.ProgressBar(todo + small)
+        bar = comfy.utils.ProgressBar(todo + (latent_upscaler.steps if small else 0))
         reused = ts_core.reused(steps) if more_skips and not plan else frozenset()
         name = "full_" + drafts.digest([film.about, seed, *([plan] if plan else [sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
         got = film.store.load(name, "video", "audio")
@@ -915,7 +958,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
             skips = steps - len(plan["stops"]) if plan else len(reused) or _ENGINE_CACHE["engine"].total_skips
             print(f"[magi2-node] Denoised {f'{film.dw * 16} x {film.dh * 16}' if small else resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
         if small:
-            video = film.light_pass(name, video, audio, seed, bar)
+            video = film.second_pass(name, video, audio, seed, bar, latent_upscaler)
         if refiner != REFINER_OFF:
             video = film.refined(name, video, aspect_ratio, seed)
         if refiner == REFINER_CLEAN:
@@ -1049,39 +1092,28 @@ class _Film:
         print(f"[magi2-draft] seed {seed}: drawn in {time.perf_counter() - t0:.1f}s", flush=True)
         return {"name": name, "seed": seed, "video": video.cpu(), "audio": audio.cpu()}
 
-    def light_pass(self, name: str, video, audio, seed: int, bar) -> torch.Tensor:
-        """The small film at full size: decoded, enlarged as pictures, encoded, then one light step. The sound stays as it is."""
-        name = f"{name}.light_{drafts.digest([self.H, self.W, LIGHT_T, enlarge.about()], 8)}"
+    def second_pass(self, name: str, video, audio, seed: int, bar, how: SecondPass) -> torch.Tensor:
+        """The small film at full size: sized up in latents, then its last steps once more at full size. The sound stays as it is."""
+        upscaler, steps, denoise, _ = how
+        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler)], 8)}"
         got = self.store.load(name, "video")
         if got is not None:
             print("[magi2-2nd-pass] kept from before", flush=True)
-            bar.update(1)
+            bar.update(steps)
             return got["video"]
         gwin_paths(self.handle.settings)
-        vae_file, stop = os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), comfy.model_management.throw_exception_if_processing_interrupted
         _free_gpu()
         t0 = time.perf_counter()
-        vae = wan_decode.load(vae_file, self.dev)
-        small = wan_decode.film(lambda part: wan_decode.pieces(vae, part, stop), video.to(self.dev, torch.float32), 0).clamp(0, 1).cpu()
-        del vae
-        torch.cuda.empty_cache()
-        big, by = enlarge.pictures(small, self.h, self.w, self.dev, stop)
-        del small
-
-        from inference.model.vae2_2 import get_vae2_2
-        vae = get_vae2_2(vae_file, self.dev, weight_dtype=torch.float32)
-        with torch.no_grad():
-            base = vae.encode(big[None].to(self.dev))[0].float()
-        del vae, big
+        base = latent_up.sized_up(video, self.H, self.W, upscaler, os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev,
+                                  comfy.model_management.throw_exception_if_processing_interrupted)
         t1 = time.perf_counter()
         forward = self.forward(self.H, self.W, bar, from_noise=False, at=5)
         noise = sample_noise((1, 48, self.T, self.H, self.W), seed=seed, stream="light_video", device=self.dev)[0].float()
         hiss = sample_noise((1, self.A, 64), seed=seed, stream="light_audio", device=self.dev)[0].float()
-        video = ts_core.light_step(forward, base, noise, audio.to(self.dev).float(), hiss, LIGHT_T)
+        video = ts_core.second_pass(forward, base, noise, audio.to(self.dev).float(), hiss, steps, denoise)
         del noise, hiss, base, forward
-        if (by == "NVIDIA") == (enlarge.about() == "nvidia"):  # NVIDIA's upscaler gave up half way: do not keep the softer film under its name
-            self.store.save(name, video=video)
-        print(f"[magi2-2nd-pass] {self.w} x {self.h}: enlarged by {by} in {t1 - t0:.1f}s, light step {time.perf_counter() - t1:.1f}s", flush=True)
+        self.store.save(name, video=video)
+        print(f"[magi2-2nd-pass] {self.w} x {self.h}: sized up in latents with {os.path.basename(upscaler)} in {t1 - t0:.1f}s, {steps} steps at denoise {denoise:g} in {time.perf_counter() - t1:.1f}s", flush=True)
         return video
 
     def refined(self, name: str, video, aspect_ratio: str, seed: int) -> torch.Tensor:
@@ -1110,13 +1142,12 @@ class _Film:
         print(f"[magi2-node] before decoding: {torch.cuda.memory_allocated() / 2**30:.1f} GiB held, {torch.cuda.mem_get_info()[0] / 2**30:.1f} GiB free on the card", flush=True)
         stop = comfy.model_management.throw_exception_if_processing_interrupted
         if decoder == wan_decode.WAN:
-            vae = wan_decode.load(os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev)
-            video, decode = video.to(self.dev, torch.float32), lambda part: wan_decode.pieces(vae, part, stop)
+            out = wan_decode.unpack(os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev, video, stop, tail_frames(self.fps), self.every)
         else:
             vae = get_turbo_vaed(gwin.TURBO_VAE_DIR, self.dev, torch.bfloat16)
             video, decode = video.to(self.dev, torch.bfloat16), lambda part: wan_decode.turbo_pieces(vae, part, stop)
-        out = wan_decode.film(decode, video, tail_frames(self.fps), every=self.every)
-        del vae, decode
+            out = wan_decode.film(decode, video, tail_frames(self.fps), every=self.every)
+            del vae, decode
         torch.cuda.empty_cache()
         print(f"[magi2-node] decoded with {decoder} in {time.perf_counter() - t0:.1f}s", flush=True)
         return out
@@ -1321,7 +1352,7 @@ class Magi2TiedExperts(ComfyExtension):
 
 NODES = [
     Magi2SM120Loader,
-    Magi2SM120LoraLoader,
+    Magi2SM120LoraLoader, Magi2SM120LatentUpscaler,
     Magi2SM120LoadCond,
     Magi2SM120OmniEncode,
     Magi2SM120EncodeCond,

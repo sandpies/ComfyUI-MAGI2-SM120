@@ -187,6 +187,7 @@ The model and everything built on it, this pack included, is under the **MAGI Mo
 - **Sand AI:** MAGI-2
 - **DAGroup-PKU:** the NVFP4 weights, and the base files next to our experts
 - **FlashInfer** and **SystemPanic:** attention and expert kernels (Apache-2.0), shipped compiled
+- **Mamad8:** the [Wan 2.2 latent upscaler v4](https://huggingface.co/Mamad8/Wan2.2-Latent-Upscaler) (Apache-2.0) that the second pass runs on. You download the file yourself; the code that runs it here is ours
 - **ELEZIOR:** the publicly described two-stage recipe; our code is our own
 - **Wan-AI** and **earlab:** Wan2.2 VAE and EAR VAE
 - **Alissonerdx:** MAGI-2 quantization and LoRA research

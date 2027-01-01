@@ -62,7 +62,11 @@ FIELDS = {
     "first_seed": "Seed of the first draft. The next ones count up from it. New seeds on the board moves on for you.",
     "picked": "The draft that goes on to full size. Press Finish this one on the board; until then nothing else runs.",
     "decoder": "Turns the finished film into pictures. TurboVAED is quick, Wan 2.2 is the full decoder: slower, with more fine detail. Change only this and press Run: the steps are kept, only the decoding is done again.",
-    "second_pass": "Draw small, enlarge, 1 light step: the film is drawn at about 896 x 512, enlarged to 720p and gone over once at full size. Much faster, most of all at 25 fps. Small things in fast motion can be a little less exact than in a film drawn at 720p. For 720p, with the Refiner off. Off: everything is drawn at full size.",
+    "latent_upscaler": "For the second pass: wire in the MAGI-2 Latent Upscaler node. The film is then drawn small first, sized up in latents and finished at 720p. Nothing wired in, or the node bypassed: everything is drawn at full size.",
+    "second_steps": "Steps of the second pass, each at full 720p. 3 is the usual. 2 is faster and changes less.",
+    "denoise": "How much of the film the second pass draws again. 0.30 goes with 3 steps, 0.20 with 2. Higher: more new detail, but faces and movement can change.",
+    "first_pass_size": "How large the film is drawn first, compared with 720p. 0.70 = 896 x 512. Smaller: faster, but small faces and hands get worse.",
+    "upscaler": "Files from ComfyUI/models/latent_upscale_models that fit MAGI-2 (made for the Wan 2.2 VAE). Press R after adding one.",
     "step_plan": "8 steps (draft): for trying out a scene. Looks at the film 8 times instead of 10, at fixed moments, about a fifth less time. The film turns out a little different, as with another seed. When a lot rushes past sideways (railings, fences, trees), thin things can turn see-through, and now and then a person gets an extra arm. Leave it Off for the real film. Needs 16 steps and no LoRA; more_skips does nothing then. Off: more_skips decides.",
     "refiner": "Makes the finished film larger: 540p becomes 1920 x 1088, in one extra step. 25 fps also adds a picture between every two; in fast scenes these can smear. 12.5 fps leaves them out: best for fights and animation. It redraws fine detail, so small faces can change a little. Switch it on for a film you already made and only this part is run.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
@@ -71,6 +75,7 @@ FIELDS = {
 NODES = {
     "Magi2SM120OmniEncode": "Your references and your prompt in one place. Up to 50 pictures, 10 videos and 10 sounds.",
     "Magi2SM120Loader": "Points at the MAGI-2 model and shows what it found. The model loads when the video starts, and stays loaded for the next one.",
+    "Magi2SM120LatentUpscaler": "The second pass: wire it into latent_upscaler of the Sampler. The film is drawn small, sized up in latents without decoding, then finished at 720p. Bypass it (Ctrl+B) to draw everything at full size.",
     "Magi2SM120LoraLoader": "Adds a LoRA to the model. Put it between Model and the sampler. Bypass it (Ctrl+B) to render without.",
     "Magi2SM120EncodeCond": "Prompt and references for pictures that come from other nodes. For your own files, References & prompt is easier.",
     "Magi2SM120LoadCond": "Loads a saved prompt file by hand. The prompt node already reuses them by itself.",
@@ -81,6 +86,7 @@ NODES = {
 }
 
 OUTPUTS = {
+    "latent_upscaler": "Connect to latent_upscaler of the Sampler.",
     "engine": "Connect to the LoRA node or a sampler.",
     "cond": "Connect to the sampler.",
     "draft": "The draft you picked. Connect to Finish Draft.",
