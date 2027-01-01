@@ -128,6 +128,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
+| **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise and first pass size are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (link in Credits) |
 | **Two-Stage Sampler** | Small steps first, then full size. Kept so that older workflows still open; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
