@@ -45,6 +45,8 @@ def cond_print(cond: dict) -> str:
             h.update(f"{t.dtype}{tuple(t.shape)}".encode())
             h.update(t.view(torch.uint8).numpy().tobytes() if t.numel() else b"")
     h.update(json.dumps([None if p is None else int(p) for p in cond.get("audio_parents") or []]).encode())
+    for keep in cond.get("ref_keep") or []:
+        h.update(f"{tuple(keep.shape)}".encode() + keep.numpy().tobytes())
     return h.hexdigest()
 
 

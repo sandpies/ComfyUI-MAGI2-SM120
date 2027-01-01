@@ -33,7 +33,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, omni_refs, pick_paths, scribe, tooltips
+from . import drafts, omni_refs, pick_paths, ref_prune, scribe, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -89,7 +89,25 @@ def _not_a_first_frame(cond: dict, h: int, w: int) -> dict:
     same = [abs(math.log(t.shape[-1] / t.shape[-2]) - math.log(w / h)) < 0.15 for t in cond["ref_images"]]
     if any(same):
         print(f"[magi2-node] {sum(same)} reference picture(s) with the shape of the film: put on another canvas, so that none becomes the first frame", flush=True)
-    return {**cond, "ref_images": [o if s else t for t, o, s in zip(cond["ref_images"], other, same)]}
+    cond = {**cond, "ref_images": [o if s else t for t, o, s in zip(cond["ref_images"], other, same)]}
+    if cond.get("ref_keep"):
+        cond["ref_keep"] = [o if s else k for k, o, s in zip(cond["ref_keep"], cond["ref_keep_other"], same)]
+    return cond
+
+
+SHEETS = ["keep", "leave out"]
+
+
+def _trim_sheets(cond: dict, groups: list[dict], which: list[bool]) -> dict:
+    """Notes which cells of the reference pictures stay. ``which``: the pictures whose black background may go."""
+    pictures = [prepare_reference_image(p) for p in split_groups(parse_groups(groups))[0]]
+    if not any(which) or not pictures:
+        return cond
+    whole = lambda t: torch.ones(t.shape[-2:], dtype=torch.bool)  # noqa: E731
+    pairs = list(zip(pictures, which, cond["ref_images"], cond["ref_images_other"], strict=True))
+    own = [ref_prune.keep_cells(p) if on else whole(t) for p, on, t, _ in pairs]
+    print("[magi2-node] black background left out, this much of each picture stays: " + ", ".join(f"{k.float().mean():.0%}" for k in own), flush=True)
+    return {**cond, "ref_keep": own, "ref_keep_other": [ref_prune.keep_cells(_other_shape(p)) if on else whole(o) for p, on, _, o in pairs]}
 
 
 # Keep the base weights intact across LoRA changes.
@@ -592,6 +610,7 @@ class Magi2SM120EncodeCond(v3.ComfyNode):
                 v3.String.Input("ref_audio_1", default="", optional=True),
                 v3.String.Input("extra_refs_json", multiline=True, default="", optional=True),
                 v3.Combo.Input("text_encoder", options=TEXT_ENCODERS, default="auto", optional=True),
+                v3.Combo.Input("sheet_background", options=SHEETS, default="keep", optional=True),
             ],
             outputs=[COND.Output("cond", display_name="cond")],
         ))
@@ -611,6 +630,7 @@ class Magi2SM120EncodeCond(v3.ComfyNode):
         ref_audio_1: str = "",
         extra_refs_json: str = "",
         text_encoder: str = "auto",
+        sheet_background: str = "keep",
     ):
         groups: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="magi2_refs_") as tmp:
@@ -637,7 +657,10 @@ class Magi2SM120EncodeCond(v3.ComfyNode):
             if extra_refs_json.strip():
                 groups.extend(parse_groups(extra_refs_json))
 
-            return v3.NodeOutput(_encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder))
+            cond = _encode_groups(prompt, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder)
+            if sheet_background == "leave out":
+                cond = _trim_sheets(cond, groups, ["image_path" in g for g in parse_groups(groups) if "image_path" in g])
+            return v3.NodeOutput(cond)
 
 
 class Magi2SM120OmniEncode(v3.ComfyNode):
@@ -657,6 +680,7 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
                 v3.String.Input("wan_vae_path", default="", advanced=True),
                 v3.String.Input("cache_dir", default="", advanced=True),
                 v3.Combo.Input("text_encoder", options=TEXT_ENCODERS, default="auto", optional=True),
+                v3.Combo.Input("sheet_background", options=SHEETS, default="keep", optional=True),
             ],
             outputs=[COND.Output("cond", display_name="cond"), v3.String.Output("full_prompt", display_name="full_prompt")],
         ))
@@ -680,12 +704,15 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
         return str([(p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths if os.path.isfile(p)])
 
     @classmethod
-    def execute(cls, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto"):
+    def execute(cls, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto", sheet_background: str = "keep"):
         board = omni_refs.parse_board(refs)
         groups = omni_refs.to_groups(board, folder_paths.get_input_directory())
         full = omni_refs.compose(prompt, board)
         print(f"[magi2-node] Omni prompt with {len(board)} reference(s):\n{full}", flush=True)
-        return v3.NodeOutput(_encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder), full)
+        cond = _encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder)
+        if sheet_background == "leave out":  # the dark of a place or a style belongs to it
+            cond = _trim_sheets(cond, groups, [r["role"] not in ("Place", "Style") for r in board if r["kind"] == "image"])
+        return v3.NodeOutput(cond, full)
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/check")
@@ -941,6 +968,8 @@ class _Film:
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
+        if self.cond.get("ref_keep"):
+            ref_prune.trim(seq, self.cond["ref_keep"], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
         gc.collect()  # a film that failed before this one can still hold half the card
         torch.cuda.empty_cache()
         engine = self.handle.ready(seq.valid)
