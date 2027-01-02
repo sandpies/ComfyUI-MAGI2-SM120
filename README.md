@@ -206,6 +206,23 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Drafts** and **Finish Draft** | Draw several, finish one |
 | **Sampler** | All steps at full size. `more_skips` (on) makes films without turbo faster: 10 of 16 steps are computed, the others take over the result of the step before. Off works as in earlier versions |
 
+### Swap the people in a video
+
+Three lines are enough. On **Omni Prompt + References**, add a sheet for each new person as `Character`, then the video as `Motion`. The numbers follow the order on the board:
+
+```text
+The same video as ref_3, with the same dance, camera moves, cuts and beach.
+ref_1 replaces the dancer with long dark hair, in her cream hoodie and pink shorts.
+ref_2 replaces the dancer with short light hair, in her white shirt, black tie and black skirt.
+```
+
+- Say who is replaced by what you can see (hair, clothes), and name the new clothes
+- Choose the `aspect_ratio` of your video on the **Sampler**, and 25 fps for a dance
+- Set the video to `0.3 MP` and `trim_videos` to `drop 70%`. With 16 steps and `more_skips`, 15 seconds of `832x624` at 25 fps took 16 minutes on an RTX 5090, without loading and decoding
+- MAGI-2 makes its own version of the music. For the real song, put the video's own sound back on the finished film
+
+Only use videos and pictures of people who agreed to it.
+
 ### Optional prompt enhancement
 
 On **Omni Prompt + References**, click **Enhance** to preview an editable MAGI-2 caption. **Use prompt** applies it. **Undo** restores the original until you edit it. Queueing never calls the writer. Paste a SandAI T2V or I2V caption JSON object to use **Format JSON** offline.
