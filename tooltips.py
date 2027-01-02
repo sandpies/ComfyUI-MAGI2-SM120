@@ -24,6 +24,7 @@ FIELDS = {
     "strength": "1.0 is what the turbo LoRA was made for. Lower = weaker, 0 = off.",
     "skip_layers": "Layers of the model this LoRA leaves alone. auto: 0 and 1 for the DMD2 turbo LoRAs, where they spoil the picture. none: uses all of it. Or your own, like 0,1,38-39.",
     "from_step": "The LoRA starts at this step. 1 = from the beginning. Later: the model lays out the scene by itself and the LoRA only finishes it.",
+    "to_step": "The last step with the LoRA. 0 = until the end. For example 6 of 8: the LoRA sets up the film and the model finishes the last two steps by itself, and the second pass too.",
     # prompt
     "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow.",
     "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",
@@ -73,6 +74,7 @@ FIELDS = {
     "auto_denoise": "On: the denoise follows the number of steps (1 or 2: 0.20, 3: 0.30, 4: 0.35, then slowly up to 0.50) and the number in denoise is not used. Off: denoise counts.",
     "upscaler": "Files from ComfyUI/models/latent_upscale_models that fit MAGI-2 (made for the Wan 2.2 VAE). Press R after adding one.",
     "step_plan": "8 steps (draft): for trying out a scene. Looks at the film 8 times instead of 10, at fixed moments, about a fifth less time. The film turns out a little different, as with another seed. When a lot rushes past sideways (railings, fences, trees), thin things can turn see-through, and now and then a person gets an extra arm. Leave it Off for the real film. Needs 16 steps and no LoRA; more_skips does nothing then. Off: more_skips decides.",
+    "even_motion": "For films drawn at 25 fps: takes out the stutter MAGI-2 picked up from its training films. Pictures that come twice go, and NVIDIA's frame generation draws new ones where the movement jumps. The film keeps its length, but can come out at 30 fps, so wire this node's fps into your Save Video node. Needs an RTX card. Films without the stutter stay as they are.",
     "refiner": "Makes the finished film larger: 540p becomes 1920 x 1088, in one extra step. 25 fps also adds a picture between every two; in fast scenes these can smear. 12.5 fps leaves them out: best for fights and animation. It redraws fine detail, so small faces can change a little. Switch it on for a film you already made and only this part is run.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
 }

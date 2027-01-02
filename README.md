@@ -20,6 +20,8 @@ Non-commercial use only, see [License](#license).
 - **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
 - **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts
 - **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
+- **LoRA for the first steps only:** `to_step` on the LoRA node. For example 6 with 8 steps in the Sampler: the last two steps and the second pass run without the LoRA
+- **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
 
 <details><summary>New on January 1</summary>
@@ -212,6 +214,7 @@ The writer uses a single directly connected sampler when available and defaults 
 
 ## Good to know
 
+- **`even_motion` (off by default):** for films drawn at 25 fps. Repeated pictures go, and NVIDIA's frame generation draws new ones where the movement jumps. The film keeps its length but can come out at 30 fps, so connect the Sampler's `fps` to your save node. It adds 3 to 9 seconds for films of 5 to 15 seconds on an RTX 5090. Needs an RTX card and the `nvvfx` package from the Nvidia RTX nodes. Films without repeated pictures, films at 12.5 fps and films from the Refiner stay as they are
 - **Drafts** are finished in 4 steps at full size, so the film is softer than one pass, its sound is quieter, and fast movement can smear. `full_steps` 6 gives more detail.
 - **Text encoder:** the setup offers the original (56 GB), FP8 (31 GB) and 4-bit (18 GB). You can have several; **Text encoder** at the top of the prompt node shows which ones you have and switches. The same prompt and seed give a slightly different take with each.
 - **Long films:** up to 30 seconds in one go, see [the times](#long-films). Smaller cards: try 12.5 fps or `896x512` first.

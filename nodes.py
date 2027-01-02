@@ -34,7 +34,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, omni_refs, pick_paths, ref_prune, scribe, step_plan as plans, tooltips
+from . import drafts, even_motion as evenly, omni_refs, pick_paths, ref_prune, scribe, step_plan as plans, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -294,6 +294,7 @@ class Lora(NamedTuple):
     strength: float
     skip_layers: str = "none"
     from_step: int = 1
+    to_step: int = 0  # the last step with it, 0 = the last one of the film
 
 
 class EngineHandle:
@@ -317,6 +318,8 @@ class EngineHandle:
         name = f"{os.path.basename(self.lora.path)} x {self.lora.strength:g}" if self.lora else "none"
         if self.lora and self.lora.from_step > 1:
             name += f", from step {self.lora.from_step} on"
+        if self.lora and self.lora.to_step:
+            name += f", up to step {self.lora.to_step}"
         print(f"[magi2-node] LoRA for this render: {name}", flush=True)
         return engine
 
@@ -352,12 +355,13 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
                 v3.Float.Input("strength", default=1.0, min=-2.0, max=2.0, step=0.05),
                 v3.String.Input("skip_layers", default="auto", optional=True),
                 v3.Int.Input("from_step", default=1, min=1, max=50, optional=True),
+                v3.Int.Input("to_step", default=0, min=0, max=50, optional=True),
             ],
             outputs=[ENGINE.Output("engine", display_name="engine")],
         ))
 
     @classmethod
-    def execute(cls, engine, lora: str, strength: float, skip_layers: str = "auto", from_step: int = 1):
+    def execute(cls, engine, lora: str, strength: float, skip_layers: str = "auto", from_step: int = 1, to_step: int = 0):
         if engine.lora:
             raise ValueError("One LoRA at a time: clear lora_path in the loader, or use a single LoRA node.")
         path = _lora_files().get(lora)
@@ -365,7 +369,9 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
             raise ValueError(f"LoRA not found: {lora}")
         if abs(strength) < 1e-6:
             return v3.NodeOutput(engine)
-        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step))))
+        if 0 < to_step < from_step:
+            raise ValueError(f"The LoRA starts at step {from_step} but already ends at step {to_step}. Set to_step to 0 to keep it on until the end.")
+        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step), int(to_step))))
 
 
 def _upscaler_files() -> dict[str, str]:
@@ -951,6 +957,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 v3.Boolean.Input("more_skips", default=True, tooltip="Faster: after the first quarter, every second step takes over the result of the one before, so 16 steps cost 10. The three fbc settings do nothing then. Below 12 steps (turbo) it changes nothing. Off: the fbc settings decide.", optional=True),
                 v3.Combo.Input("step_plan", options=[PLAN_OFF, PLAN_EIGHT], default=PLAN_OFF, optional=True),
                 UPSCALER.Input("latent_upscaler", optional=True),
+                v3.Boolean.Input("even_motion", default=False, optional=True),
             ],
             outputs=[v3.Image.Output("images", display_name="images", is_output_list=True), v3.Audio.Output("audio", display_name="audio", is_output_list=True), v3.Float.Output("fps", display_name="fps", is_output_list=True), v3.String.Output("mp4_path", display_name="mp4_path", is_output_list=True)],
         ))
@@ -975,6 +982,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
         more_skips: bool = True,
         step_plan: str = PLAN_OFF,
         latent_upscaler: SecondPass | None = None,
+        even_motion: bool = False,
     ):
         if [] in locals().values():
             raise ValueError("One of the lists that come into the Sampler is empty.")
@@ -999,7 +1007,7 @@ class _Shot:
     """One film of the Sampler: its settings, its first pass, and what comes after it."""
 
     def __init__(self, engine, cond, resolution, aspect_ratio, seconds, fps, steps, seed, fbc_v_thresh, fbc_a_thresh, fbc_max_consec,
-                 out_mp4, decoder, refiner, more_skips, step_plan, latent_upscaler):  # fmt: skip
+                 out_mp4, decoder, refiner, more_skips, step_plan, latent_upscaler, even_motion=False):  # fmt: skip
         self.small = latent_upscaler is not None
         if self.small and resolution != "720p":
             raise ValueError("The second pass makes a 720p film. Set resolution to 720p, or bypass the MAGI-2 Latent Upscaler node.")
@@ -1007,6 +1015,11 @@ class _Shot:
             raise ValueError("The second pass and the Refiner both redraw the finished film. Set refiner to Off, or bypass the MAGI-2 Latent Upscaler node.")
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
+        self.even_motion = bool(even_motion) and fps == 25.0  # only films drawn at 25 fps have that stutter
+        if even_motion and not self.even_motion:
+            print(f"[magi2-motion] even_motion does nothing here: a film drawn at {fps:g} fps has no stutter of this kind", flush=True)
+        if self.even_motion and not evenly.ready():
+            raise ValueError("even_motion needs NVIDIA's nvvfx package, which comes with the Nvidia RTX nodes for ComfyUI, and an RTX card. Install it, or turn even_motion off.")
         film = self.film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, latent_upscaler.size + 0.005 if self.small else 1.0)
         self.steps, self.seed, self.step_plan, self.out_mp4, self.decoder, self.refiner = steps, seed, step_plan, out_mp4, decoder, refiner
         self.aspect_ratio, self.upscaler = aspect_ratio, latent_upscaler
@@ -1035,7 +1048,7 @@ class _Shot:
             video = film.refined(self.name, video, self.aspect_ratio, self.seed)
         if self.refiner == REFINER_CLEAN:
             film.fps, film.every = 12.5, 2  # the pictures the Refiner adds in between smear in fast scenes: only the film's own are shown
-        return film.result(video, audio, self.out_mp4, self.decoder, like)
+        return film.result(video, audio, self.out_mp4, self.decoder, like, self.even_motion)
 
 
 def _own_paths(paths: list) -> list:
@@ -1142,7 +1155,7 @@ def _look_of(engine: EngineHandle) -> list:
     base = os.path.join(s["c_root"], "base")
     ready = all(os.path.isfile(os.path.join(base, f"non_exp_fp8.{ext}")) for ext in ("bin", "json"))
     fp8 = s["non_exp_fp8"] if s["non_exp_fp8"] != "auto" else ("on" if ready else "off")
-    lora = [*drafts.file_print(engine.lora.path), *engine.lora[1:]] if engine.lora else None
+    lora = [*drafts.file_print(engine.lora.path), *engine.lora[1:4], *([engine.lora.to_step] if engine.lora.to_step else [])] if engine.lora else None  # without to_step as before: kept films stay
     experts = gwin.experts_identity(s["experts"], [] if s["experts"] else model_check.drive_list(s["c_root"], s["d_root"], s["drives"]))
     code = drafts.code_print(os.path.dirname(os.path.abspath(ts_core.__file__)))
     return [code, os.path.normcase(os.path.normpath(base)), fp8, s["keep_frac"], s["dense_first_n"], s["first_step_keep"], lora, experts]
@@ -1215,6 +1228,8 @@ class _Film:
 
         count, out = 0, None
         bank, lora_from = engine.lora_bank, self.handle.lora.from_step - 1 if self.handle.lora and from_noise else 0
+        lora_to = self.handle.lora.to_step if self.handle.lora else 0
+        lora_to = math.inf if not 0 < lora_to < self.steps else lora_to if from_noise else 0  # a LoRA that ends early does not come back to finish the film
         if lora_from >= self.steps and from_noise and bank:
             raise ValueError(f"The LoRA starts at step {lora_from + 1}, but there are only {self.steps} steps.")
 
@@ -1224,9 +1239,10 @@ class _Film:
                 engine.step_idx = at + count  # the other chunks of this step have counted too
             if count not in reused:
                 if bank:
-                    bank.on = count >= lora_from
-                    if count == lora_from:  # never compare with a step the LoRA was not in
+                    on = lora_from <= count < lora_to
+                    if count == lora_from or on != bank.on:  # never compare a step with the LoRA to one without it
                         engine.prev_l1_vid = engine.prev_l1_aud = None
+                    bank.on = on
                 with _named(label(count) if label else ""):
                     if others:
                         made = engine.draft_step([(one, v, torch.full((seq.grid[0],), tv), a, ta) for one, v, a in zip(seqs, video, audio)])
@@ -1396,14 +1412,19 @@ class _Film:
 
         return self.result(video, draft["audio"], out_mp4, decoder)
 
-    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO, like=None) -> v3.NodeOutput:
-        """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4. ``like``: the small film whose brightness and colour it keeps."""
+    def result(self, video, audio, out_mp4: str = "", decoder: str = wan_decode.TURBO, like=None, even=False) -> v3.NodeOutput:
+        """What a sampler node hands on: pictures, sound, fps and the path of the extra mp4. ``like``: the small film whose brightness and colour it keeps.
+        ``even``: take the stutter out of a 25 fps film, which can make it a 30 fps film of the same length."""
         gwin_paths(self.handle.settings)
         levels = None if like is None else torch.stack([p.mean(dim=(0, 1)) for p in self.frames(like)])  # the fast decoder: the same levels, sooner
         images = self.frames(video, decoder)
         if levels is not None:
             film_chunks.match_levels(images, levels)
             print("[magi2-2nd-pass] brightness and color matched to the small film", flush=True)
+        if even:
+            t0 = time.perf_counter()
+            images, self.fps, done = evenly.even(images, comfy.model_management.throw_exception_if_processing_interrupted)
+            print(f"[magi2-motion] {done} ({time.perf_counter() - t0:.1f}s)", flush=True)
         wav, sr = self.sound(audio)
         mp4_out = out_mp4.strip()
         if mp4_out:
