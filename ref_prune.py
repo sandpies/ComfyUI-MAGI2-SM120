@@ -30,7 +30,7 @@ def keep_cells(picture: np.ndarray) -> torch.Tensor:
 
 
 def trim(seq, keeps: list, audio_rows: int):
-    """Takes the left-out cells of the pictures out of a Sequence. Rows are in the order film, sound, text, reference sounds, pictures, videos."""
+    """Takes the left-out cells of the pictures and videos out of a Sequence. Rows are in the order film, sound, text, reference sounds, pictures, videos."""
     rows = torch.ones(seq.total, dtype=torch.bool, device=seq.static_x.device)
     at = seq.V + seq.A + (seq.text.shape[0] - (seq.total - seq.valid)) + audio_rows
     for keep in keeps:

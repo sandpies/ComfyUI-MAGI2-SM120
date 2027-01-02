@@ -34,7 +34,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, even_motion as evenly, omni_refs, pick_paths, preview, ref_prune, ref_sizes, scribe, step_plan as plans, tooltips
+from . import drafts, even_motion as evenly, omni_refs, pick_paths, preview, ref_prune, ref_sizes, scribe, step_plan as plans, tooltips, video_prune
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -97,6 +97,22 @@ def _not_a_first_frame(cond: dict, h: int, w: int) -> dict:
 
 
 SHEETS = ["keep", "leave out"]
+TRIMS = {"off": 0.0, "drop 50%": 0.5, "drop 70%": 0.7, "drop 85%": 0.85}
+
+
+def _trim_videos(cond: dict, groups: list[dict], sizes: list, drop: float) -> dict:
+    """Notes which cells of the reference videos stay: those that show something new."""
+    paths = split_groups(parse_groups(groups))[1]
+    if not drop or not paths:
+        return cond
+    t0, keep = time.perf_counter(), []
+    for path, size, latent in zip(paths, sizes, cond["ref_videos"], strict=True):
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        keep.append(video_prune.keep_cells(ref_sizes.video(path, size), drop))
+        if keep[-1].shape != latent.shape[1:]:
+            raise ValueError(f"The cells of {os.path.basename(path)} do not fit: {tuple(keep[-1].shape)} and {tuple(latent.shape[1:])}. Set trim_videos to off.")
+    print("[magi2-node] reference videos trimmed to what is new: " + ", ".join(f"{int(k.sum())} of {k.numel()} cells" for k in keep) + f" ({time.perf_counter() - t0:.1f}s)", flush=True)
+    return {**cond, "video_keep": keep}
 
 
 def _trim_sheets(cond: dict, groups: list[dict], which: list[bool], sizes: list | None = None) -> dict:
@@ -786,6 +802,7 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
                 v3.String.Input("cache_dir", default="", advanced=True),
                 v3.Combo.Input("text_encoder", options=TEXT_ENCODERS, default="auto", optional=True),
                 v3.Combo.Input("sheet_background", options=SHEETS, default="keep", optional=True),
+                v3.Combo.Input("trim_videos", options=list(TRIMS), default="off", optional=True),
             ],
             outputs=[COND.Output("cond", display_name="cond"), v3.String.Output("full_prompt", display_name="full_prompt")],
         ))
@@ -809,7 +826,7 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
         return str([(p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths if os.path.isfile(p)])
 
     @classmethod
-    def execute(cls, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto", sheet_background: str = "keep"):
+    def execute(cls, refs: str, prompt: str, text_encoder_dir: str, wan_vae_path: str, cache_dir: str, text_encoder: str = "auto", sheet_background: str = "keep", trim_videos: str = "off"):
         board = omni_refs.parse_board(refs)
         groups = omni_refs.to_groups(board, folder_paths.get_input_directory())
         full = omni_refs.compose(prompt, board)
@@ -821,7 +838,7 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
             print(f"[magi2-node] references go in at: {'; '.join(cells)}", flush=True)
         if sheet_background == "leave out":  # the dark of a place or a style belongs to it
             cond = _trim_sheets(cond, groups, [r["role"] not in ("Place", "Style") for r in board if r["kind"] == "image"], sizes["image"])
-        return v3.NodeOutput(cond, full)
+        return v3.NodeOutput(_trim_videos(cond, groups, sizes["video"], TRIMS[trim_videos]), full)
 
 
 @PromptServer.instance.routes.post("/magi2_sm120/check")
@@ -1208,8 +1225,10 @@ class _Film:
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
-        if self.cond.get("ref_keep"):
-            ref_prune.trim(seq, self.cond["ref_keep"], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
+        videos = self.cond.get("video_keep") or []
+        if self.cond.get("ref_keep") or videos:
+            pictures = self.cond.get("ref_keep") or [torch.ones(t.shape[-2:], dtype=torch.bool) for t in self.cond.get("ref_images", [])]
+            ref_prune.trim(seq, [*pictures, *videos], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
         return seq
 
     def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None, others=(), no_lora=False):

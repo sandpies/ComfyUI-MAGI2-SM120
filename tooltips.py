@@ -31,6 +31,7 @@ FIELDS = {
     "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",
     "text_encoder": "Which Qwen3.5-27B reads your prompt. original: 56 GB on the SSD. FP8: 31 GB. 4-bit: 18 GB. auto takes the best one that is there.",
     "sheet_background": "For character sheets on a black background. leave out: the empty black does not go into the film model, which makes every step a bit faster. Pictures with the role Place or Style always stay whole.",
+    "trim_videos": "For reference videos: leaves out what the frame before already shows, like a still sky or sand, and keeps who and what moves, all in its right place. Less to look at in every step, so it is faster, and a video on Full costs about as much as a small one. off: all of it.",
     "text_encoder_dir": "Folder with Qwen3.5-27B. Empty = text_encoder in the model folder.",
     "wan_vae_path": "The Wan2.2_VAE.pth file. Empty = the one in the model folder.",
     "cache_dir": "Where finished prompts are kept, so the same prompt and references never need the text encoder twice. Empty = cond_cache in the model folder. Safe to clear.",
