@@ -390,6 +390,11 @@ class SecondPass(NamedTuple):
     match_colors: bool = True  # every frame at the brightness and colour of the small film
 
 
+def usual_denoise(steps: int) -> float:
+    """What goes with so many steps: more steps carry more new picture."""
+    return {1: 0.20, 2: 0.20, 3: 0.30, 4: 0.35}.get(steps) or round(min(0.50, steps / (steps + 7)), 2)
+
+
 class Magi2SM120LatentUpscaler(v3.ComfyNode):
     """The second pass, with everything there is to set. Wired into the sampler = on, bypassed = off."""
 
@@ -408,16 +413,21 @@ class Magi2SM120LatentUpscaler(v3.ComfyNode):
                 v3.Float.Input("chunk_seconds", default=film_chunks.SECONDS, min=3.0, max=15.0, step=0.5),
                 v3.Float.Input("overlap_seconds", default=film_chunks.OVERLAP, min=0.4, max=1.5, step=0.1),
                 v3.Boolean.Input("match_colors", default=True),
+                v3.Boolean.Input("auto_denoise", default=False, optional=True),
             ],
             outputs=[UPSCALER.Output("latent_upscaler", display_name="latent_upscaler")],
         ))
 
     @classmethod
     def execute(cls, upscaler: str, second_steps: int = 3, denoise: float = 0.30, first_pass_size: float = 0.70, chunking: bool = True,
-                chunk_seconds: float = film_chunks.SECONDS, overlap_seconds: float = film_chunks.OVERLAP, match_colors: bool = True):
+                chunk_seconds: float = film_chunks.SECONDS, overlap_seconds: float = film_chunks.OVERLAP, match_colors: bool = True,
+                auto_denoise: bool = False):
         path = _upscaler_files().get(upscaler)
         if path is None:
             raise ValueError(latent_up.WANTED)
+        if auto_denoise:
+            denoise = usual_denoise(int(second_steps))
+            print(f"[magi2-2nd-pass] auto_denoise: {denoise:g} for {int(second_steps)} steps", flush=True)
         return v3.NodeOutput(SecondPass(path, int(second_steps), round(float(denoise), 3), round(float(first_pass_size), 3),
                                         bool(chunking), float(chunk_seconds), float(overlap_seconds), bool(match_colors)))
 

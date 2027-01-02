@@ -87,6 +87,7 @@ All of it is set on the **Latent Upscaler** node:
 | `chunk_seconds` | 5.5 | about how long a chunk is |
 | `overlap_seconds` | 0.8 | how much two chunks share |
 | `match_colors` | on | every frame keeps the brightness and color of the small film, so chunks do not drift apart: in the 15-second film, 0.2 within a shot instead of 6.6 (of 255) |
+| `auto_denoise` | off | on: `denoise` follows the number of steps (2: 0.20, 3: 0.30, 4: 0.35). On in the example workflow |
 
 ### Long films
 

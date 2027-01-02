@@ -326,6 +326,7 @@
         true,
         5.5,
         0.8,
+        true,
         true
       ],
       "title": "Latent Upscaler · 2nd pass",
