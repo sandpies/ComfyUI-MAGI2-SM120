@@ -195,7 +195,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | Node | What it does |
 | --- | --- |
 | **Loader** | Finds the model and marks what is missing with a ✕ |
-| **Omni Prompt + References** | Your prompt, with a board for pictures, videos and sounds |
+| **Omni Prompt + References** | Your prompt, with a board for pictures, videos and sounds. Each picture and video has its own size: smaller makes every step faster, with fewer details |
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |

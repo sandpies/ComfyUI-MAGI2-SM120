@@ -34,7 +34,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, even_motion as evenly, omni_refs, pick_paths, preview, ref_prune, scribe, step_plan as plans, tooltips
+from . import drafts, even_motion as evenly, omni_refs, pick_paths, preview, ref_prune, ref_sizes, scribe, step_plan as plans, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -53,8 +53,6 @@ from inference.pipeline.pipeline import SIZES, _shift, _vae_input, latent_length
 from inference.pipeline.references import (
     load_reference_audio,
     parse_groups,
-    prepare_reference_image,
-    prepare_reference_video,
     split_groups,
     video_has_audio,
 )
@@ -70,10 +68,10 @@ def _build_refs(cond: dict, dev: torch.device) -> References:
     )
 
 
-def _other_shape(picture: np.ndarray) -> np.ndarray:
+def _other_shape(picture: np.ndarray, size: float = 0.0) -> np.ndarray:
     """The prepared picture [1, H, W, 3] whole on a black canvas of another shape: a square, or 4:3 if it was one already."""
     h, w = picture.shape[1:3]
-    canvas = np.zeros((1024, 1024, 3) if h != w else (896, 1200, 3), dtype=np.uint8)
+    canvas = np.zeros((*ref_sizes.other_canvas(h, w, size), 3), dtype=np.uint8)
     H, W = canvas.shape[:2]
     scale = min(H / h, W / w)
     fh, fw = (min(full, round(side * scale / 16) * 16) for side, full in ((h, H), (w, W)))
@@ -101,16 +99,18 @@ def _not_a_first_frame(cond: dict, h: int, w: int) -> dict:
 SHEETS = ["keep", "leave out"]
 
 
-def _trim_sheets(cond: dict, groups: list[dict], which: list[bool]) -> dict:
+def _trim_sheets(cond: dict, groups: list[dict], which: list[bool], sizes: list | None = None) -> dict:
     """Notes which cells of the reference pictures stay. ``which``: the pictures whose black background may go."""
-    pictures = [prepare_reference_image(p) for p in split_groups(parse_groups(groups))[0]]
+    paths = split_groups(parse_groups(groups))[0]
+    sizes = sizes or [0] * len(paths)
+    pictures = [ref_sizes.picture(p, s) for p, s in zip(paths, sizes, strict=True)]
     if not any(which) or not pictures:
         return cond
     whole = lambda t: torch.ones(t.shape[-2:], dtype=torch.bool)  # noqa: E731
     pairs = list(zip(pictures, which, cond["ref_images"], cond["ref_images_other"], strict=True))
     own = [ref_prune.keep_cells(p) if on else whole(t) for p, on, t, _ in pairs]
     print("[magi2-node] black background left out, this much of each picture stays: " + ", ".join(f"{k.float().mean():.0%}" for k in own), flush=True)
-    return {**cond, "ref_keep": own, "ref_keep_other": [ref_prune.keep_cells(_other_shape(p)) if on else whole(o) for p, on, _, o in pairs]}
+    return {**cond, "ref_keep": own, "ref_keep_other": [ref_prune.keep_cells(_other_shape(p, s)) if on else whole(o) for (p, on, _, o), s in zip(pairs, sizes)]}
 
 
 # Keep the base weights intact across LoRA changes.
@@ -581,9 +581,9 @@ def _limit_pictures(processor, count: int, free: int) -> None:
 
 
 def _encode_groups(
-    prompt: str, groups: list[dict], text_encoder_dir: str, wan_vae_path: str, cache_dir: str, root: str, text_encoder: str = "auto"
+    prompt: str, groups: list[dict], text_encoder_dir: str, wan_vae_path: str, cache_dir: str, root: str, text_encoder: str = "auto", sizes: dict | None = None
 ) -> dict:
-    """Reference groups + prompt -> conditioning, from the cache when nothing changed."""
+    """Reference groups + prompt -> conditioning, from the cache when nothing changed. ``sizes``: omni_refs.sizes, none = all full."""
     text_encoder_dir = text_encoder_dir.strip() or text_stream.folder_of(root, text_encoder)
     if text_stream.files_missing(text_encoder_dir):
         raise FileNotFoundError(f"The text encoder in {text_encoder_dir} is missing or not complete. Run the setup again, or pick another one in text_encoder.")
@@ -593,13 +593,14 @@ def _encode_groups(
     groups = parse_groups(groups)
     images, videos, audios, parents = split_groups(groups)
     all_paths = [*images, *videos, *audios]
+    sizes = sizes or {"image": [0] * len(images), "video": [0] * len(videos)}
 
     key_info = pck.build_conditioning_key(
         prompt,
         all_paths,
         tokenizer_rev=f"transformers-{importlib.metadata.version('transformers')}",
         extra_opts={**({"slots": omni_refs.slot_layout(groups)} if groups else {}), **({"text_encoder": packing} if packing else {}),
-                    **({"canvases": 2} if images else {})},
+                    **({"canvases": 2} if images else {}), **({"sizes": sizes} if any(map(any, sizes.values())) else {})},
     )
     cache_file = os.path.join(cache_dir, f"cond_{key_info['key']}.pt")
     if os.path.isfile(cache_file):
@@ -653,12 +654,12 @@ def _encode_groups(
         vae_file = wan_vae_path.strip() or os.path.join(root, "vae", "Wan2.2_VAE.pth")
         vae = get_vae2_2(vae_file, dev, weight_dtype=torch.float32)
         with torch.no_grad():
-            for p in images:
-                picture = prepare_reference_image(p)
+            for p, size in zip(images, sizes["image"], strict=True):
+                picture = ref_sizes.picture(p, size)
                 ref_lats.append(vae.encode(_vae_input(picture, dev))[0].cpu())
-                ref_other.append(vae.encode(_vae_input(_other_shape(picture), dev))[0].cpu())
-            for p in videos:
-                ref_vid_lats.append(vae.encode(_vae_input(prepare_reference_video(p), dev))[0].cpu())
+                ref_other.append(vae.encode(_vae_input(_other_shape(picture, size), dev))[0].cpu())
+            for p, size in zip(videos, sizes["video"], strict=True):
+                ref_vid_lats.append(vae.encode(_vae_input(ref_sizes.video(p, size), dev))[0].cpu())
         del vae
         gc.collect()
         torch.cuda.empty_cache()
@@ -778,7 +779,7 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
             category="MAGI-2 Tied Experts",
             hidden=[v3.Hidden.prompt],
             inputs=[
-                v3.Custom("MAGI2_REFBOARD").Input("refs", extra_dict={"default": "[]", "roles": {k: list(v) for k, v in omni_refs.ROLES.items()}, "limits": omni_refs.LIMITS}),
+                v3.Custom("MAGI2_REFBOARD").Input("refs", extra_dict={"default": "[]", "roles": {k: list(v) for k, v in omni_refs.ROLES.items()}, "limits": omni_refs.LIMITS, "sizes": omni_refs.SIZES}),
                 v3.String.Input("prompt", multiline=True, default=""),
                 v3.String.Input("text_encoder_dir", default="", advanced=True),
                 v3.String.Input("wan_vae_path", default="", advanced=True),
@@ -813,9 +814,13 @@ class Magi2SM120OmniEncode(v3.ComfyNode):
         groups = omni_refs.to_groups(board, folder_paths.get_input_directory())
         full = omni_refs.compose(prompt, board)
         print(f"[magi2-node] Omni prompt with {len(board)} reference(s):\n{full}", flush=True)
-        cond = _encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder)
+        sizes = omni_refs.sizes(board)
+        cond = _encode_groups(full, groups, text_encoder_dir, wan_vae_path, cache_dir, _loader_folder(cls.hidden.prompt), text_encoder, sizes)
+        cells = [f"{t.shape[-1] * 16} x {t.shape[-2] * 16}" + (f", {t.shape[1]} video cells long" if kind == "ref_videos" else "") for kind in ("ref_images", "ref_videos") for t in cond[kind]]
+        if cells:
+            print(f"[magi2-node] references go in at: {'; '.join(cells)}", flush=True)
         if sheet_background == "leave out":  # the dark of a place or a style belongs to it
-            cond = _trim_sheets(cond, groups, [r["role"] not in ("Place", "Style") for r in board if r["kind"] == "image"])
+            cond = _trim_sheets(cond, groups, [r["role"] not in ("Place", "Style") for r in board if r["kind"] == "image"], sizes["image"])
         return v3.NodeOutput(cond, full)
 
 

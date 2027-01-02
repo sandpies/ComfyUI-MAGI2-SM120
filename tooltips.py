@@ -27,7 +27,7 @@ FIELDS = {
     "to_step": "The last step with the LoRA. 0 = until the end. For example 6 of 8: the LoRA sets up the film and the model finishes the last two steps by itself.",
     "second_pass": "On: the LoRA also works in the second pass, good for a LoRA that brings a style or a person. Off: the model finishes the film by itself. Keep it off for a turbo LoRA, it burns skin and textures there.",
     # prompt
-    "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow.",
+    "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow. The size next to the role is how large a picture or video goes into the film model: smaller makes every step faster and keeps fewer details.",
     "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",
     "text_encoder": "Which Qwen3.5-27B reads your prompt. original: 56 GB on the SSD. FP8: 31 GB. 4-bit: 18 GB. auto takes the best one that is there.",
     "sheet_background": "For character sheets on a black background. leave out: the empty black does not go into the film model, which makes every step a bit faster. Pictures with the role Place or Style always stay whole.",

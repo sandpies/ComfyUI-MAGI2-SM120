@@ -7,6 +7,8 @@ import re
 
 LIMITS = {"image": 50, "video": 10, "audio": 10}
 NAMES = {"image": "pictures", "video": "videos", "audio": "sounds"}
+# Megapixels a picture, or a frame of a video, goes in with. 0 = full, the most MAGI-2 was made for: 1 for a picture, 0.46 (896 x 512) for a video.
+SIZES = {"image": [0, 0.75, 0.5, 0.25], "video": [0, 0.3, 0.2, 0.1]}
 # What each role writes after "ref_N is". The first role of a kind is the plain one.
 ROLES = {
     "image": {
@@ -48,6 +50,7 @@ def parse_board(value) -> list[dict]:
             "file": str(it["file"]), "kind": it["kind"],
             "role": it.get("role") if it.get("role") in roles else next(iter(roles)),
             "note": " ".join(str(it.get("note") or "").split()), "sound": it.get("sound", True) is not False,
+            "size": it.get("size") if it.get("size") in SIZES.get(it["kind"], ()) else 0,
         })
     for kind, limit in LIMITS.items():
         count = sum(r["kind"] == kind for r in out)
@@ -103,6 +106,11 @@ def to_groups(refs: list[dict], root: str) -> list[dict]:
             group["audio_path"] = path  # parse_groups drops it again when the video is silent
         groups.append(group)
     return groups
+
+
+def sizes(refs: list[dict]) -> dict[str, list]:
+    """The chosen sizes of the pictures and of the videos, each in the order of the board."""
+    return {kind: [r["size"] for r in refs if r["kind"] == kind] for kind in SIZES}
 
 
 def slot_layout(groups: list[dict]) -> list[str]:
