@@ -231,6 +231,8 @@ The **Writer** line on the node shows which language model does it. Leave it on 
 
 With references the caption comes as plain sections (CINEMATOGRAPHY, SCENE, PERFORMANCE, SOUND), without them in MAGI-2's own layout with # headings: leave those in.
 
+With a video as `Motion` or `Reference`, **Enhance** writes a few short lines instead: what stays as in the video, who replaces whom, and what changes. It cannot see the video, so say who is replaced by hair or clothes.
+
 The writer uses a single directly connected sampler when available and defaults to 5 seconds and 16:9. Start with `30s` to specify a duration up to 30 seconds. This sets the caption's timeline only, not the sampler.
 
 ## Good to know
