@@ -53,7 +53,7 @@ const CSS = `
 .m2r-name{padding:3px 7px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8f88a6;font-size:10.5px}
 .m2r-tile select,.m2r-tile input{font:inherit;color:#e6e1f5;background:#17141f;border:1px solid #352d4e;border-radius:5px;margin:3px 5px 0;padding:2px 5px;min-width:0;height:23px;box-sizing:border-box}
 .m2r-tile input{margin-bottom:5px}
-.m2r-picks{display:flex;gap:4px;margin:3px 5px 0}.m2r-picks select{margin:0;flex:1;width:0}.m2r-picks .m2r-size{flex:none;width:64px}
+.m2r-picks{display:flex;gap:4px;margin:3px 5px 0}.m2r-picks select{margin:0;flex:1;width:0}.m2r-picks .m2r-size{flex:none;width:78px;padding:2px}
 .m2r-model{padding:7px 9px;gap:3px;justify-content:flex-start}
 .m2r-line{display:flex;gap:7px;min-width:0}.m2r-line i{font-style:normal;width:11px;flex:none;text-align:center;color:#a49dbb}
 .m2r-line span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
