@@ -24,6 +24,7 @@ Non-commercial use only, see [License](#license).
 - **No turbo LoRA in the second pass:** it burns skin and textures there. `second_pass` on the LoRA node turns a LoRA on for it, good for one that brings a style or a person
 - **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
 - **Live preview:** **MAGI-2 Live Preview** shows the film after every step, as a small moving picture, with the time of each step. For a sharp picture put [taew2_2.safetensors](https://huggingface.co/lightx2v/Autoencoders/resolve/main/taew2_2.safetensors) (23 MB) into `ComfyUI/models/vae_approx`. Without it you get rough colors.
+- **Long reference videos cost less:** every picture and video on the board has its own size. New and still experimental: `trim_videos` leaves out the parts of a reference video that do not change, such as sky or sand, and keeps what moves in its right place. Start with `drop 70%`
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
 
 <details><summary>New on January 1</summary>
