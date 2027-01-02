@@ -1,0 +1,642 @@
+{
+  "id": "bb850f7f-c652-4842-b7a5-9a8df1e4d750",
+  "revision": 0,
+  "last_node_id": 10,
+  "last_link_id": 11,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "Magi2SM120OmniEncode",
+      "pos": [
+        400,
+        250
+      ],
+      "size": [
+        560,
+        640
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "aux_id": "sandpies/ComfyUI-MAGI2-Tied-Experts",
+        "ver": "69f9732859c33d15906c47d249717e72c4954833",
+        "Node name for S&R": "Magi2SM120OmniEncode"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cond",
+          "type": "MAGI2_COND",
+          "links": [
+            9
+          ]
+        },
+        {
+          "name": "full_prompt",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "2a · The first film",
+      "widgets_values": [
+        "[]",
+        "CINEMATOGRAPHY\n\nFive-second cinematic portrait, 85mm lens, shallow depth of field, soft diffused studio lighting.\n\nPERFORMANCE\n\n0.0-2.5s\nThe subject looks into the camera with a calm expression, then tilts their head and smiles warmly.\n\n2.5-5.0s\nSubtle laugh and natural shoulder movement with soft ambient studio audio.",
+        "",
+        "",
+        "",
+        "auto",
+        "keep"
+      ],
+      "widgets_values_named": {
+        "refs": "[]",
+        "prompt": "CINEMATOGRAPHY\n\nFive-second cinematic portrait, 85mm lens, shallow depth of field, soft diffused studio lighting.\n\nPERFORMANCE\n\n0.0-2.5s\nThe subject looks into the camera with a calm expression, then tilts their head and smiles warmly.\n\n2.5-5.0s\nSubtle laugh and natural shoulder movement with soft ambient studio audio.",
+        "text_encoder_dir": "",
+        "wan_vae_path": "",
+        "cache_dir": "",
+        "text_encoder": "auto",
+        "sheet_background": "keep"
+      },
+      "color": "#3d2d5c",
+      "bgcolor": "#241b36"
+    },
+    {
+      "id": 2,
+      "type": "Magi2SM120Loader",
+      "pos": [
+        40,
+        250
+      ],
+      "size": [
+        320,
+        456
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+        "aux_id": "sandpies/ComfyUI-MAGI2-Tied-Experts",
+        "ver": "69f9732859c33d15906c47d249717e72c4954833",
+        "Node name for S&R": "Magi2SM120Loader"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "1 · Model",
+      "widgets_values": [
+        "",
+        "",
+        0.15,
+        0,
+        16384,
+        32768,
+        "",
+        "auto",
+        "",
+        1,
+        0.25,
+        3,
+        1280,
+        "auto",
+        "small",
+        -1,
+        -1
+      ],
+      "widgets_values_named": {
+        "c_root": "",
+        "d_root": "",
+        "keep_frac": 0.15,
+        "dense_first_n": 0,
+        "chunk": 16384,
+        "moe_chunk": 32768,
+        "drives": "",
+        "non_exp_fp8": "auto",
+        "lora_path": "",
+        "lora_strength": 1,
+        "first_step_keep": 0.25,
+        "vram_cache_gib": 3,
+        "bounce_mib": 1280,
+        "ssds": "auto",
+        "experts": "small",
+        "experts_in_ram": -1,
+        "experts_in_vram": -1
+      },
+      "color": "#233c50",
+      "bgcolor": "#182836"
+    },
+    {
+      "id": 3,
+      "type": "Magi2SM120Sampler",
+      "pos": [
+        1000,
+        400
+      ],
+      "size": [
+        340,
+        520
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {
+        "aux_id": "sandpies/ComfyUI-MAGI2-Tied-Experts",
+        "ver": "69f9732859c33d15906c47d249717e72c4954833",
+        "Node name for S&R": "Magi2SM120Sampler"
+      },
+      "inputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "link": 1
+        },
+        {
+          "name": "cond",
+          "type": "MAGI2_COND",
+          "link": 11
+        },
+        {
+          "name": "latent_upscaler",
+          "shape": 7,
+          "type": "MAGI2_UPSCALER",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "mp4_path",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "3 · Sampler",
+      "widgets_values": [
+        "720p",
+        "16:9",
+        5,
+        25,
+        16,
+        42,
+        "fixed",
+        0.065,
+        0.115,
+        1,
+        "",
+        "Wan 2.2 (full)",
+        "Off",
+        true,
+        "Off"
+      ],
+      "widgets_values_named": {
+        "resolution": "720p",
+        "aspect_ratio": "16:9",
+        "seconds": 5,
+        "fps": 25,
+        "steps": 16,
+        "seed": 42,
+        "control_after_generate": "fixed",
+        "fbc_v_thresh": 0.065,
+        "fbc_a_thresh": 0.115,
+        "fbc_max_consec": 1,
+        "out_mp4": "",
+        "decoder": "Wan 2.2 (full)",
+        "refiner": "Off",
+        "more_skips": true,
+        "step_plan": "Off"
+      },
+      "color": "#5c3f1c",
+      "bgcolor": "#33240f"
+    },
+    {
+      "id": 4,
+      "type": "CreateVideo",
+      "pos": [
+        1380,
+        400
+      ],
+      "size": [
+        420,
+        174
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.49.0",
+        "Node name for S&R": "CreateVideo"
+      },
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 3
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fps"
+          },
+          "link": 5
+        },
+        {
+          "name": "audio",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "title": "4 · Picture + sound",
+      "widgets_values": [
+        12.5,
+        "auto",
+        "sRGB",
+        "auto",
+        "none"
+      ],
+      "widgets_values_named": {
+        "fps": 12.5,
+        "bit_depth": "auto",
+        "color_space": "sRGB",
+        "chroma_subsampling": "auto",
+        "codec": "none"
+      },
+      "color": "#1e4b36",
+      "bgcolor": "#132c20"
+    },
+    {
+      "id": 5,
+      "type": "SaveVideo",
+      "pos": [
+        1380,
+        660
+      ],
+      "size": [
+        420,
+        106
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.49.0",
+        "Node name for S&R": "SaveVideo"
+      },
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": null
+        }
+      ],
+      "title": "5 · Your video",
+      "widgets_values": [
+        "video/magi2",
+        "auto",
+        "auto",
+        "auto"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "video/magi2",
+        "format": "auto",
+        "format.codec": "auto",
+        "codec": "auto"
+      },
+      "color": "#1e4b36",
+      "bgcolor": "#132c20"
+    },
+    {
+      "id": 6,
+      "type": "Note",
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        1760,
+        150
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "inputs": [],
+      "outputs": [],
+      "title": "How it works",
+      "widgets_values": [
+        "Several films in one go, 720p, 25 fps\n\n1. Pick the model folder in Model.\n2. Write a prompt for each film. For a third one, copy a prompt node and connect it to Create List too.\n3. Press Run.\n\nThe small films are drawn together, up to 4 at a time, and share everything that is read from the SSD. The second passes follow film by film, then each film is saved as its own video. One seed goes with every film. For several seeds of one prompt, put whole numbers in a Create List and connect it to seed."
+      ],
+      "widgets_values_named": {
+        "text": "Several films in one go, 720p, 25 fps\n\n1. Pick the model folder in Model.\n2. Write a prompt for each film. For a third one, copy a prompt node and connect it to Create List too.\n3. Press Run.\n\nThe small films are drawn together, up to 4 at a time, and share everything that is read from the SSD. The second passes follow film by film, then each film is saved as its own video. One seed goes with every film. For several seeds of one prompt, put whole numbers in a Create List and connect it to seed."
+      },
+      "color": "#2f3338",
+      "bgcolor": "#1d2024"
+    },
+    {
+      "id": 8,
+      "type": "Magi2SM120LatentUpscaler",
+      "pos": [
+        40,
+        750
+      ],
+      "size": [
+        320,
+        250
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {
+        "aux_id": "sandpies/ComfyUI-MAGI2-Tied-Experts",
+        "ver": "69f9732859c33d15906c47d249717e72c4954833",
+        "Node name for S&R": "Magi2SM120LatentUpscaler"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "latent_upscaler",
+          "type": "MAGI2_UPSCALER",
+          "links": [
+            8
+          ]
+        }
+      ],
+      "title": "Latent Upscaler · 2nd pass",
+      "widgets_values": [
+        "wan2.2_latent_upscaler_v4_mamad8.safetensors",
+        3,
+        0.3,
+        0.7,
+        true,
+        5.5,
+        0.8,
+        true,
+        true
+      ],
+      "widgets_values_named": {
+        "upscaler": "wan2.2_latent_upscaler_v4_mamad8.safetensors",
+        "second_steps": 3,
+        "denoise": 0.3,
+        "first_pass_size": 0.7,
+        "chunking": true,
+        "chunk_seconds": 5.5,
+        "overlap_seconds": 0.8,
+        "match_colors": true,
+        "auto_denoise": true
+      },
+      "color": "#5c3f1c",
+      "bgcolor": "#33240f"
+    },
+    {
+      "id": 9,
+      "type": "Magi2SM120OmniEncode",
+      "pos": [
+        400,
+        990
+      ],
+      "size": [
+        560,
+        640
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {
+        "aux_id": "sandpies/ComfyUI-MAGI2-Tied-Experts",
+        "ver": "69f9732859c33d15906c47d249717e72c4954833",
+        "Node name for S&R": "Magi2SM120OmniEncode"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cond",
+          "type": "MAGI2_COND",
+          "links": [
+            10
+          ]
+        },
+        {
+          "name": "full_prompt",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "2b · The second film",
+      "widgets_values": [
+        "[]",
+        "CINEMATOGRAPHY\n\nFive-second cinematic shot, 35mm lens, slow push in, golden evening light.\n\nPERFORMANCE\n\n0.0-2.5s\nAn old fisherman on a wooden pier mends a net with calm hands, gulls behind him.\n\n2.5-5.0s\nHe looks up into the camera and laughs. Small waves against the pier, gulls calling.",
+        "",
+        "",
+        "",
+        "auto",
+        "keep"
+      ],
+      "widgets_values_named": {
+        "refs": "[]",
+        "prompt": "CINEMATOGRAPHY\n\nFive-second cinematic shot, 35mm lens, slow push in, golden evening light.\n\nPERFORMANCE\n\n0.0-2.5s\nAn old fisherman on a wooden pier mends a net with calm hands, gulls behind him.\n\n2.5-5.0s\nHe looks up into the camera and laughs. Small waves against the pier, gulls calling.",
+        "text_encoder_dir": "",
+        "wan_vae_path": "",
+        "cache_dir": "",
+        "text_encoder": "auto",
+        "sheet_background": "keep"
+      },
+      "color": "#3d2d5c",
+      "bgcolor": "#241b36"
+    },
+    {
+      "id": 10,
+      "type": "CreateList",
+      "pos": [
+        1000,
+        250
+      ],
+      "size": [
+        140,
+        66
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.49.0",
+        "Node name for S&R": "CreateList"
+      },
+      "inputs": [
+        {
+          "name": "inputs",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "inputs.input0",
+          "type": "*",
+          "link": 9
+        },
+        {
+          "name": "inputs.input1",
+          "shape": 7,
+          "type": "*",
+          "link": 10
+        },
+        {
+          "name": "inputs.input2",
+          "shape": 7,
+          "type": "*",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "list",
+          "shape": 6,
+          "type": "*",
+          "links": [
+            11
+          ]
+        }
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      0,
+      3,
+      0,
+      "MAGI2_ENGINE"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "IMAGE"
+    ],
+    [
+      8,
+      8,
+      0,
+      3,
+      2,
+      "MAGI2_UPSCALER"
+    ],
+    [
+      4,
+      3,
+      1,
+      4,
+      2,
+      "AUDIO"
+    ],
+    [
+      5,
+      3,
+      2,
+      4,
+      1,
+      "FLOAT"
+    ],
+    [
+      6,
+      4,
+      0,
+      5,
+      0,
+      "VIDEO"
+    ],
+    [
+      9,
+      1,
+      0,
+      10,
+      1,
+      "MAGI2_COND"
+    ],
+    [
+      10,
+      9,
+      0,
+      10,
+      2,
+      "MAGI2_COND"
+    ],
+    [
+      11,
+      10,
+      0,
+      3,
+      1,
+      "MAGI2_COND"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.6452554424157303,
+      "offset": [
+        266.66666666666674,
+        414.7907696493555
+      ]
+    },
+    "frontendVersion": "1.62.3",
+    "VHS_latentpreview": false,
+    "VHS_latentpreviewrate": 0,
+    "VHS_MetadataImage": true,
+    "VHS_KeepIntermediate": true
+  },
+  "version": 0.4,
+  "seed_widgets": {
+    "3": 5
+  }
+}

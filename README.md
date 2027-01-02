@@ -89,6 +89,22 @@ All of it is set on the **Latent Upscaler** node:
 | `match_colors` | on | every frame keeps the brightness and color of the small film, so chunks do not drift apart: in the 15-second film, 0.2 within a shot instead of 6.6 (of 255) |
 | `auto_denoise` | off | on: `denoise` follows the number of steps (2: 0.20, 3: 0.30, 4: 0.35). On in the example workflow |
 
+### Several films in one go
+
+Put several prompts, or several seeds, into ComfyUI's **Create List** node and connect it to `cond` or `seed` of the Sampler. `magi2_several_films.json` is set up like this with two prompts.
+
+Films of the same size and length are then drawn together, up to 4 at a time: each part of the model is read from the SSD once for all of them. Every film comes out exactly as if it were drawn alone. Second passes and decoding follow film by film. What does not fit on the card together is split into smaller groups by itself.
+
+Measured on an RTX 5090 with 64 GB RAM, small film of a 720p video (896x512, 5 s, 12.5 fps, `small`), a step once the card is warmed up:
+
+| Drawn together | A step | For each film |
+|---|---:|---:|
+| 1 film | 11.0 s | 11.0 s |
+| 2 films | 16.1 s | 8.1 s |
+| 4 films | 30.9 s | 7.7 s |
+
+Step skipping by threshold (`more_skips` off and `fbc_v_thresh` above 0) draws every film by itself.
+
 ### Long films
 
 Each row is one film with sound, made in one go on the same RTX 5090 with 64 GB of RAM:
@@ -165,6 +181,7 @@ Mini, small and big are the Tied Experts. They are on [Hugging Face](https://hug
 | --- | --- |
 | `magi2_one_pass.json` | **Start here.** All steps at full size: 540p, 12.5 fps, 16 steps of which 10 are computed |
 | `magi2_second_pass_720p.json` | 720p at 25 fps in less time, with the **Latent Upscaler** node wired in. Needs one more file, see [the second pass](#second-pass) |
+| `magi2_several_films.json` | Two prompts in one go, each saved as its own 720p video, see [several films](#several-films-in-one-go) |
 | `magi2_drafts_720p.json` | For trying out ideas: several small drafts, you pick one and only that is finished at 720p. Faster, but softer than one pass, with quieter sound |
 
 The turbo LoRA is not included. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first workflow and set 6 steps.

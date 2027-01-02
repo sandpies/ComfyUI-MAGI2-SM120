@@ -640,6 +640,10 @@ def open_experts(folder: str, device, ram_gib: float = 0.0, vram_gib: float = 0.
     return Experts(files, stream, _swiglu7_bf16, device), drives
 
 
+class TooManyFilms(RuntimeError):
+    """These films cannot go through the experts together. The message says why."""
+
+
 class StreamingMagi2Win:
     def __init__(
         self,
@@ -926,16 +930,81 @@ class StreamingMagi2Win:
         self.experts.start(self.step_idx == 0)
 
     @torch.no_grad()
-    def _step(self, x, text, coords, modality, time_features, valid):
+    def draft_step(self, requests):
+        """One step of several films with one pass over the experts. They have the same size; prompts and seeds can differ.
+        Every film keeps its own rows, routing and piece sizes, so it comes out bit for bit as if it were alone.
+        requests: (sequence, video, video time, audio, audio time) of each film."""
+        if self.fbc_v_thresh > 0 or len(requests) < 2:
+            raise ValueError("Shared reads are for 2 or more films with step skipping off")
+        if self.experts.files.codec == "paired":
+            raise TooManyFilms("These experts are chosen film by film")
+        pending = []
+
+        def reserve(x, *args):  # a sequence hands out views of what the model returns: filled in when all films are prepared
+            pending.append(((x, *args), torch.empty_like(x)))
+            return pending[-1][1]
+
+        answers = [seq.forward(reserve, video, tv, audio, audio_t=ta) for seq, video, tv, audio, ta in requests]
+        sizes = [args[0].shape[0] for args, _ in pending]
+        t0 = time.perf_counter()
+        while True:
+            self.experts.stream.forget_times()
+            paths, start = [], 0
+            try:
+                blocks = self._big_blocks(sum(sizes))
+                if self._spare <= 0:  # alone they would work in other piece sizes, and that is another picture
+                    raise TooManyFilms(f"{len(requests)} films do not fit on the card together")
+                for i, ((args, _), size) in enumerate(zip(pending, sizes)):
+                    own = [block[start * w : (start + size) * w] for block, w in zip(blocks, (HIDDEN * NUM_STREAM, *BLOCK_WIDTHS))]
+                    paths.append(self._layers(*args, blocks=own, leader=i == 0))
+                    start += size
+                for layer in range(NUM_LAYERS):
+                    for path in paths:  # every film is done with the layer before: its place in RAM can take the next one
+                        next(path)
+                    if layer in MOE_LAYERS:
+                        self.experts.together(layer, [next(path) for path in paths], self.moe_chunk)
+                for path, (_, target) in zip(paths, pending):
+                    target.copy_(next(path))
+                if self.dense:
+                    self.dense.settle()
+            except torch.OutOfMemoryError:
+                self._settle()
+                if not self.experts.stream.keep_fewer():
+                    raise TooManyFilms(f"{len(requests)} films do not fit on the card together") from None
+            except BaseException:
+                self._settle()
+                raise
+            else:
+                break
+            finally:
+                for path in paths:
+                    path.close()
+            print("[experts] The card ran out of memory with experts kept on it. Half of them go back to the SSD and the step starts again.", flush=True)
+            self.invalidate_vram_cache()
+            torch.cuda.empty_cache()
+        torch.cuda.synchronize(self.device)
+        self.step_idx += 1
+        print(f"[step {self.step_idx:2d}] {time.perf_counter() - t0:.2f}s for {len(requests)} films together | S={'+'.join(map(str, sizes))}{self._memory_report()}", flush=True)
+        self._drive_report()
+        return answers
+
+    @torch.no_grad()
+    def _step(self, x, *args):
         if long_film.needed(x.shape[0]) if self.long_films is None else self.long_films:
-            return long_film.step(self, x, text, coords, modality, time_features, valid)
-        room, area_a, area_b, area_c = self._big_blocks(x.shape[0])
-        if not self._vram_cache_built:
-            self._populate_vram_cache()
-        if self.dense:
-            self.dense.start(self.dense_reader)
-        self._ne_events = []
-        self._ne_bytes = 0
+            return long_film.step(self, x, *args)
+        return next(self._layers(x, *args))  # a film alone stops only once: with its result
+
+    def _layers(self, x, text, coords, modality, time_features, valid, blocks=None, leader=True):
+        """One step of one film. With ``blocks`` (its part of the card's large blocks) it is one of several: it stops before every
+        layer, and where the experts are needed. The ``leader`` starts what all of them share."""
+        room, area_a, area_b, area_c = self._big_blocks(x.shape[0]) if blocks is None else blocks
+        if leader:
+            if not self._vram_cache_built:
+                self._populate_vram_cache()
+            if self.dense:
+                self.dense.start(self.dense_reader)
+            self._ne_events = []
+            self._ne_bytes = 0
         attn_events, moe_events = [], []
         t_step0 = time.perf_counter()
         S = x.shape[0]
@@ -987,12 +1056,14 @@ class StreamingMagi2Win:
         comp_stream = torch.cuda.current_stream(dev)
 
         for li in range(NUM_LAYERS):
+            if blocks is not None:
+                yield None
             if self.check_stop is not None:
                 self.check_stop()  # raises when the user pressed Cancel
             self._stay_in_budget()
-            if li == 2 and not compare:
+            if li == 2 and not compare and leader:
                 self._start_experts()
-            elif li == 2:
+            elif li == 2 and compare:
                 nv_l, na_l = sizes[0], sizes[1]
                 cur_v, cur_a = _change(hidden[:nv_l:16], h_in_vid), _change(hidden[nv_l : nv_l + na_l], h_in_aud)
                 del h_in_vid, h_in_aud
@@ -1009,12 +1080,13 @@ class StreamingMagi2Win:
                         self.total_skips += 1
                         print(f"[step {self.step_idx+1:2d}] {time.perf_counter()-t_step0:.2f}s (FBC HIT!) | d_v={d_vid:.4f} d_a={d_aud:.4f} | skips={self.total_skips}", flush=True)
                         self.step_idx += 1
-                        return self.prev_out.to(dev)
+                        yield self.prev_out.to(dev)
+                        return
                 self.prev_l1_vid, self.prev_l1_aud = cur_v, cur_a
                 self.consec_skips = 0
                 self._start_experts()
 
-            if self.dense:
+            if self.dense and leader:
                 self.dense.advance(li)
             nm = 3 if li in MM_LAYERS else 1
             lsz = sizes_pad if nm == 3 else None
@@ -1066,10 +1138,10 @@ class StreamingMagi2Win:
             )
             mlp_out = c6
             if li in MM_LAYERS:
-                w_gu = self._g(f"{p}.mlp.gate_up_proj.weight").view(3, -1, HIDDEN)
-                w_dn = self._g(f"{p}.mlp.down_proj.weight").view(3, HIDDEN, -1)
                 gk_gu = f"{p}.mlp.gate_up_proj.weight"
                 gk_dn = f"{p}.mlp.down_proj.weight"
+                w_gu = self._g(gk_gu).view(3, -1, HIDDEN)
+                w_dn = self._g(gk_dn).view(3, HIDDEN, -1)
                 off = 0
                 for mi, sz in enumerate(sizes_pad):
                     for st in range(off, off + sz, ch):
@@ -1079,11 +1151,12 @@ class StreamingMagi2Win:
                         if self.lora_bank is not None:
                             self.lora_bank.add_chunk(gk_gu, xc, gu, mod_idx=mi)
                         hm = _swiglu7_bf16(gu)
+                        del gu
                         mo = F.linear(hm, w_dn[mi])
                         if self.lora_bank is not None:
                             self.lora_bank.add_chunk(gk_dn, hm, mo, mod_idx=mi)
                         mlp_out[st:ed] = mo
-                        del xc, gu, hm, mo
+                        del xc, hm, mo
                     off += sz
                 del inp_n, w_gu, w_dn
             else:
@@ -1151,7 +1224,10 @@ class StreamingMagi2Win:
                 moe_end = torch.cuda.Event(enable_timing=True)
                 moe_begin.record(comp_stream)
 
-                self.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, routed_h, self.moe_chunk, sizes[1])
+                if blocks is None:
+                    self.experts.layer(li, heads, rw, rb, vid_idx, aud_idx, routed_h, self.moe_chunk, sizes[1])
+                else:
+                    yield heads, rw, rb, vid_idx, aud_idx, routed_h
                 moe_end.record(comp_stream)
                 moe_events.append((moe_begin, moe_end))
 
@@ -1177,6 +1253,9 @@ class StreamingMagi2Win:
         if a_rows.numel():
             out[a_rows, :64] = F.linear(rms_norm(hidden[inv_perm[a_rows]], None, [], 1e-6, torch.float32), self._g("post_adapter.final_linear_audio.weight", torch.float32))
 
+        if blocks is not None:
+            yield out
+            return
         self.prev_out = out.cpu()
         t_attn, t_moe, t_ne = (sum(a.elapsed_time(b) for a, b in pairs) * 1e-3
                                for pairs in (attn_events, moe_events, self._ne_events))
@@ -1189,7 +1268,7 @@ class StreamingMagi2Win:
             flush=True,
         )
         self.step_idx += 1
-        return out
+        yield out
 
 
 def merge_lora_into_non_exp(non_exp: dict, lora_path: str, strength: float = 1.0, device: str = "cuda"):

@@ -74,9 +74,15 @@ class Packed:
         self.PIECE = 65536 if torch.cuda.get_device_properties(device).total_memory > 20 * 1024**3 else 16384
         self.room = packed_gpu.Experts8(device, self.PIECE)
 
-
     def head(self, weights, heads, h, rw, rb, video, sound, out, chunk) -> None:
-        w = self.room.weights(*weights)
+        self.films(weights, h, [(heads, rw, rb, video, sound, out)], chunk)
+
+    def films(self, weights, h, films, chunk) -> None:
+        w = self.room.weights(*weights)  # once for all films
+        for heads, rw, rb, video, sound, out in films:
+            self._film(w, heads, h, rw, rb, video, sound, out, chunk)
+
+    def _film(self, w, heads, h, rw, rb, video, sound, out, chunk) -> None:
         for rows in _pieces(torch.cat([video, sound]), min(chunk, self.PIECE)):
             x = heads[rows, h]
             ids, share = triton_router.triton_route_topk8(x, rw, rb, ROUTE_SCALE)
@@ -141,6 +147,17 @@ class Experts:
         for unit, block in self.stream.layer(layer):
             for h, weights in self.files.heads(layer, unit, block):
                 self.kind.head(weights, heads, h, rw[h], rb[h], video, sound, out, chunk)
+
+    def together(self, layer: int, films, chunk: int) -> None:
+        """One layer for several films, each (heads, rw, rb, video, sound, out): every unit is read and unpacked once."""
+        for unit, block in self.stream.layer(layer):
+            for h, weights in self.files.heads(layer, unit, block):
+                mine = [(heads, rw[h], rb[h], video, sound, out) for heads, rw, rb, video, sound, out in films]
+                if hasattr(self.kind, "films"):
+                    self.kind.films(weights, h, mine, chunk)
+                else:
+                    for heads, r, b, video, sound, out in mine:
+                        self.kind.head(weights, heads, h, r, b, video, sound, out, chunk)
 
     def close(self) -> None:
         self.stream.close()

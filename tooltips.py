@@ -84,7 +84,7 @@ NODES = {
     "Magi2SM120LoraLoader": "Adds a LoRA to the model. Put it between Model and the sampler. Bypass it (Ctrl+B) to render without.",
     "Magi2SM120EncodeCond": "Prompt and references for pictures that come from other nodes. For your own files, References & prompt is easier.",
     "Magi2SM120LoadCond": "Loads a saved prompt file by hand. The prompt node already reuses them by itself.",
-    "Magi2SM120Sampler": "Makes the video in one full-size pass. Use it with the turbo LoRA (6 to 8 steps), or without one at 16 steps.",
+    "Magi2SM120Sampler": "Makes the video in one full-size pass. Use it with the turbo LoRA (6 to 8 steps), or without one at 16 steps. Several prompts or seeds at once: put them in a Create List node. Films of the same size are then drawn together, which is faster than one after the other.",
     "Magi2SM120TwoStageSampler": "Makes a small version first, then redraws it at full size. The fast way without a LoRA.",
     "Magi2SM120DraftBoard": "Makes several small versions first and waits. You play them, pick one, and only that one is made at full size.",
     "Magi2SM120FinishDraft": "Redraws the draft you picked at full size. The sound is the one you heard in the draft.",

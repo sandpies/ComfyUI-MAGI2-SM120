@@ -932,6 +932,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
             node_id="Magi2SM120Sampler",
             display_name="MAGI-2 Sampler",
             category="MAGI-2 Tied Experts",
+            is_input_list=True,  # several prompts or seeds come in at once, so films can share what is read from the SSD
             inputs=[
                 ENGINE.Input("engine"),
                 COND.Input("cond"),
@@ -951,7 +952,7 @@ class Magi2SM120Sampler(v3.ComfyNode):
                 v3.Combo.Input("step_plan", options=[PLAN_OFF, PLAN_EIGHT], default=PLAN_OFF, optional=True),
                 UPSCALER.Input("latent_upscaler", optional=True),
             ],
-            outputs=[v3.Image.Output("images", display_name="images"), v3.Audio.Output("audio", display_name="audio"), v3.Float.Output("fps", display_name="fps"), v3.String.Output("mp4_path", display_name="mp4_path")],
+            outputs=[v3.Image.Output("images", display_name="images", is_output_list=True), v3.Audio.Output("audio", display_name="audio", is_output_list=True), v3.Float.Output("fps", display_name="fps", is_output_list=True), v3.String.Output("mp4_path", display_name="mp4_path", is_output_list=True)],
         ))
 
     @classmethod
@@ -975,46 +976,128 @@ class Magi2SM120Sampler(v3.ComfyNode):
         step_plan: str = PLAN_OFF,
         latent_upscaler: SecondPass | None = None,
     ):
-        small = latent_upscaler is not None
-        if small and resolution != "720p":
+        if [] in locals().values():
+            raise ValueError("One of the lists that come into the Sampler is empty.")
+        given = {k: v if isinstance(v, list) else [v] for k, v in locals().items() if k != "cls"}  # lists from ComfyUI; the shorter ones repeat their last value
+        rows = [{k: v[min(i, len(v) - 1)] for k, v in given.items()} for i in range(max(map(len, given.values())))]
+        shots = [_Shot(**row) for row in rows]  # what cannot work is refused here, before the first step
+        for shot, path in zip(shots, _own_paths([row["out_mp4"] for row in rows])):
+            shot.out_mp4 = path
+        bar = comfy.utils.ProgressBar(sum(shot.todo + shot.second_steps for shot in shots))
+        drawn = {}
+        for group in _groups(shots):
+            _draw(group, bar)
+            drawn.update({shot.name: shot.made for shot in group})
+        made = [shot.finish(drawn[shot.name], bar).args for shot in shots]
+        return v3.NodeOutput(*(list(part) for part in zip(*made)))
+
+
+TOGETHER = 4  # films at most in one pass over the experts: from there on the film's own work is nearly all of a step
+
+
+class _Shot:
+    """One film of the Sampler: its settings, its first pass, and what comes after it."""
+
+    def __init__(self, engine, cond, resolution, aspect_ratio, seconds, fps, steps, seed, fbc_v_thresh, fbc_a_thresh, fbc_max_consec,
+                 out_mp4, decoder, refiner, more_skips, step_plan, latent_upscaler):  # fmt: skip
+        self.small = latent_upscaler is not None
+        if self.small and resolution != "720p":
             raise ValueError("The second pass makes a 720p film. Set resolution to 720p, or bypass the MAGI-2 Latent Upscaler node.")
-        if small and refiner != REFINER_OFF:
+        if self.small and refiner != REFINER_OFF:
             raise ValueError("The second pass and the Refiner both redraw the finished film. Set refiner to Off, or bypass the MAGI-2 Latent Upscaler node.")
         if refiner != REFINER_OFF:
             _refiner_ready(engine, resolution, fps)  # before the first step, not after the last
-        film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, latent_upscaler.size + 0.005 if small else 1.0)
-        plan = _plan(step_plan, steps, engine)
-        todo = len(plan["stops"]) if plan else steps
-        bar = comfy.utils.ProgressBar(todo + (latent_upscaler.steps if small else 0))
-        reused = ts_core.reused(steps) if more_skips and not plan else frozenset()
-        name = "full_" + drafts.digest([film.about, seed, *([plan] if plan else [sorted(reused)] if reused else [fbc_v_thresh, fbc_a_thresh, fbc_max_consec])])
-        got = film.store.load(name, "video", "audio")
-        if got is not None:
-            print("[magi2-node] all steps: kept from before, only decoding", flush=True)
-            bar.update(todo)
-            video, audio = got["video"], got["audio"]
-        else:
-            forward = film.forward(film.dh, film.dw, bar, 0.0 if reused or plan else fbc_v_thresh, fbc_a_thresh, fbc_max_consec, reused)
-            sched = torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
-            video = sample_noise((1, 48, film.T, film.dh, film.dw), seed=seed, stream="base_video", device=film.dev)[0]
-            audio = sample_noise((1, film.A, 64), seed=seed, stream="base_audio", device=film.dev)[0]
-            t0 = time.perf_counter()
-            v_ts, a_ts = _shift(sched, 7.0), _shift(sched, 3.0)
-            if plan:
-                video, audio = plans.run(forward, video, audio, v_ts, a_ts, plan)
-            else:
-                video, audio = ts_core.run_draft(forward, video, audio, v_ts, a_ts)
-            film.store.save(name, video=video, audio=audio)  # before decoding: running out of memory there costs nothing
-            skips = steps - len(plan["stops"]) if plan else len(reused) or _ENGINE_CACHE["engine"].total_skips
-            print(f"[magi2-node] Denoised {f'{film.dw * 16} x {film.dh * 16}' if small else resolution} {steps} steps in {time.perf_counter()-t0:.1f}s (skips={skips})" + (f", step plan {step_plan}" if plan else ""), flush=True)
-        like = video if small and latent_upscaler.match_colors else None
-        if small:
-            video = film.second_pass(name, video, audio, seed, bar, latent_upscaler)
-        if refiner != REFINER_OFF:
-            video = film.refined(name, video, aspect_ratio, seed)
-        if refiner == REFINER_CLEAN:
+        film = self.film = _Film(engine, cond, resolution, aspect_ratio, seconds, fps, steps, latent_upscaler.size + 0.005 if self.small else 1.0)
+        self.steps, self.seed, self.step_plan, self.out_mp4, self.decoder, self.refiner = steps, seed, step_plan, out_mp4, decoder, refiner
+        self.aspect_ratio, self.upscaler = aspect_ratio, latent_upscaler
+        plan = self.plan = _plan(step_plan, steps, engine)
+        self.todo = len(plan["stops"]) if plan else steps
+        self.second_steps = latent_upscaler.steps if self.small else 0
+        self.reused = ts_core.reused(steps) if more_skips and not plan else frozenset()
+        skips = (fbc_v_thresh, fbc_a_thresh, fbc_max_consec)
+        self.skips = (0.0 if self.reused or plan else fbc_v_thresh, *skips[1:])
+        self.name = "full_" + drafts.digest([film.about, seed, *([plan] if plan else [sorted(self.reused)] if self.reused else [*skips])])
+        self.size = f"{film.dw * 16} x {film.dh * 16}" if self.small else resolution
+        # Films with the same one of these can be drawn together. A film that skips by what it sees goes its own way.
+        self.alike = None if self.skips[0] > 0 else (engine.settings, engine.lora, film.T, film.A, film.dh, film.dw, film.fps, steps, step_plan, self.reused)
+
+    def noise(self):
+        film = self.film
+        return (sample_noise((1, 48, film.T, film.dh, film.dw), seed=self.seed, stream="base_video", device=film.dev)[0],
+                sample_noise((1, film.A, 64), seed=self.seed, stream="base_audio", device=film.dev)[0])  # fmt: skip
+
+    def finish(self, made: tuple, bar) -> v3.NodeOutput:
+        film, (video, audio) = self.film, made
+        like = video if self.small and self.upscaler.match_colors else None
+        if self.small:
+            video = film.second_pass(self.name, video, audio, self.seed, bar, self.upscaler)
+        if self.refiner != REFINER_OFF:
+            video = film.refined(self.name, video, self.aspect_ratio, self.seed)
+        if self.refiner == REFINER_CLEAN:
             film.fps, film.every = 12.5, 2  # the pictures the Refiner adds in between smear in fast scenes: only the film's own are shown
-        return film.result(video, audio, out_mp4, decoder, like)
+        return film.result(video, audio, self.out_mp4, self.decoder, like)
+
+
+def _own_paths(paths: list) -> list:
+    """Films of one list never write over each other's extra mp4: film.mp4, film_2.mp4, film_3.mp4."""
+    out = []
+    for i, path in enumerate(paths):
+        stem, ext = os.path.splitext(path.strip())
+        out.append(f"{stem}_{i + 1}{ext}" if stem and path in paths[:i] else path)
+    return out
+
+
+def _groups(shots: list) -> list:
+    """Who is drawn with whom, in the order of the list. A film asked for twice is drawn once."""
+    groups, names = [], set()
+    for shot in shots:
+        if shot.name in names:
+            continue
+        names.add(shot.name)
+        mine = next((g for g in groups if shot.alike and g[0].alike == shot.alike and len(g) < TOGETHER), None)
+        mine.append(shot) if mine else groups.append([shot])
+    return groups
+
+
+def _draw(group: list, bar) -> None:
+    """The first pass of these films, kept on disk. What was drawn before is not drawn again."""
+    todo = []
+    for shot in group:
+        got = shot.film.store.load(shot.name, "video", "audio")
+        if got is None:
+            todo.append(shot)
+            continue
+        print("[magi2-node] all steps: kept from before, only decoding", flush=True)
+        bar.update(shot.todo)
+        shot.made = got["video"], got["audio"]
+    if not todo:
+        return
+    lead, film, before, why = todo[0], todo[0].film, bar.current, ""
+    t0 = time.perf_counter()
+    try:
+        alone = {"others": [shot.film for shot in todo[1:]]} if len(todo) > 1 else {}
+        forward = film.forward(film.dh, film.dw, bar, *lead.skips, lead.reused, **alone)
+        video, audio = (torch.stack(part) for part in zip(*(shot.noise() for shot in todo))) if alone else lead.noise()
+        sched = torch.linspace(1.0, 0.0, lead.steps + 1, dtype=torch.float32)
+        v_ts, a_ts = _shift(sched, 7.0), _shift(sched, 3.0)
+        video, audio = plans.run(forward, video, audio, v_ts, a_ts, lead.plan) if lead.plan else ts_core.run_draft(forward, video, audio, v_ts, a_ts)
+    except gwin.TooManyFilms as e:
+        why = str(e)
+    if why:  # out here the error no longer holds on to the films' tensors
+        half = (len(todo) + 1) // 2
+        print(f"[magi2-node] {why}: now {half} at a time", flush=True)
+        forward = video = audio = None
+        bar.update_absolute(before)
+        for part in (todo[:half], todo[half:]):
+            _draw(part, bar)
+        return
+    for shot, v, a in zip(todo, video, audio) if alone else [(lead, video, audio)]:
+        shot.film.store.save(shot.name, video=v, audio=a)  # before decoding: running out of memory there costs nothing
+        shot.made = v.cpu(), a.cpu()
+    skips = lead.steps - len(lead.plan["stops"]) if lead.plan else len(lead.reused) or _ENGINE_CACHE["engine"].total_skips
+    many, took = f"{len(todo)} films together, " if alone else "", time.perf_counter() - t0
+    print(f"[magi2-node] Denoised {many}{lead.size} {lead.steps} steps in {took:.1f}s (skips={skips})" + (f", step plan {lead.step_plan}" if lead.plan else "")
+          + (f", {took / len(todo):.1f}s a film" if alone else ""), flush=True)  # fmt: skip
 
 
 # ---------------------------------------------------------------------------
@@ -1101,22 +1184,30 @@ class _Film:
     def name(self, seed: int) -> str:
         return drafts.digest([self.about, seed])
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None):
-        """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
-        ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
-        ``at``: counted as this step of the film (the first ones read more of the picture than the later ones).
-        ``frames``: only these latent frames (from, to), at their own time in the film, with the whole prompt, sound and references.
-        ``label``: what the console calls a step, from its number in this pass (0, 1, ...)."""
+    def sequence(self, h: int, w: int) -> Sequence:
         dpc = DataProxyConfig(time_channel_dim=64, audio_latent_fps=43.066, time_pos_fps=5.0)
         seq = Sequence(dpc, grid=(self.T, h, w), fps=self.fps, stride=4, audio_len=self.A, text=self.cond["text"].to(self.dev),
                        refs=_build_refs(self.cond, self.dev), device=self.dev)  # fmt: skip
         if self.cond.get("ref_keep"):
             ref_prune.trim(seq, self.cond["ref_keep"], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
+        return seq
+
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None, others=()):
+        """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
+        ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
+        ``at``: counted as this step of the film (the first ones read more of the picture than the later ones).
+        ``frames``: only these latent frames (from, to), at their own time in the film, with the whole prompt, sound and references.
+        ``label``: what the console calls a step, from its number in this pass (0, 1, ...).
+        ``others``: films of the same size that share every read of the experts with this one. Picture and sound are then stacks, this film first."""
+        seqs = [film.sequence(h, w) for film in (self, *others)]
+        seq, tokens = seqs[0], sum(one.valid for one in seqs)
+        if others and gwin.long_film.needed(tokens):
+            raise gwin.TooManyFilms(f"{len(seqs)} films do not fit on the card together")
         if frames:
             _only_frames(seq, *frames)
         gc.collect()  # a film that failed before this one can still hold half the card
         torch.cuda.empty_cache()
-        engine = self.handle.ready(seq.valid)
+        engine = self.handle.ready(tokens if others else seq.valid)
         engine.step_idx, engine.consec_skips, engine.total_skips = at, 0, 0
         engine.prev_l1_vid = engine.prev_l1_aud = engine.prev_out = None
         engine.cur_v_gen = seq.V
@@ -1137,9 +1228,13 @@ class _Film:
                     if count == lora_from:  # never compare with a step the LoRA was not in
                         engine.prev_l1_vid = engine.prev_l1_aud = None
                 with _named(label(count) if label else ""):
-                    out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
+                    if others:
+                        made = engine.draft_step([(one, v, torch.full((seq.grid[0],), tv), a, ta) for one, v, a in zip(seqs, video, audio)])
+                        out = tuple(torch.stack(part) for part in zip(*made))
+                    else:
+                        out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
             count += 1
-            bar.update(1)  # also where Cancel stops: no read or copy is under way between two steps
+            bar.update(len(seqs))  # also where Cancel stops: no read or copy is under way between two steps
             return out
 
         return step
