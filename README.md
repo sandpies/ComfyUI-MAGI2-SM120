@@ -188,7 +188,7 @@ Mini, small and big are the Tied Experts. They are on [Hugging Face](https://hug
 | `magi2_several_films.json` | Two prompts in one go, each saved as its own 720p video, see [several films](#several-films-in-one-go) |
 | `magi2_drafts_720p.json` | For trying out ideas: several small drafts, you pick one and only that is finished at 720p. Faster, but softer than one pass, with quieter sound |
 
-The turbo LoRA is not included. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first workflow and set 6 steps.
+The turbo LoRA is not included. To use it, put the **LoRA** node between **Loader** and **Sampler** in the first workflow and set `strength` 0.60, `skip_layers` 0,1,38,39 and `to_step` 6, with 8 steps and `more_skips` off in the Sampler. At full strength with 6 steps it is faster, but it can draw a third arm.
 
 ## Nodes
 
