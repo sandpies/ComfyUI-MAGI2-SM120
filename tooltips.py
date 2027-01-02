@@ -24,7 +24,8 @@ FIELDS = {
     "strength": "1.0 is what the turbo LoRA was made for. Lower = weaker, 0 = off.",
     "skip_layers": "Layers of the model this LoRA leaves alone. auto: 0 and 1 for the DMD2 turbo LoRAs, where they spoil the picture. none: uses all of it. Or your own, like 0,1,38-39.",
     "from_step": "The LoRA starts at this step. 1 = from the beginning. Later: the model lays out the scene by itself and the LoRA only finishes it.",
-    "to_step": "The last step with the LoRA. 0 = until the end. For example 6 of 8: the LoRA sets up the film and the model finishes the last two steps by itself, and the second pass too.",
+    "to_step": "The last step with the LoRA. 0 = until the end. For example 6 of 8: the LoRA sets up the film and the model finishes the last two steps by itself.",
+    "second_pass": "On: the LoRA also works in the second pass, good for a LoRA that brings a style or a person. Off: the model finishes the film by itself. Keep it off for a turbo LoRA, it burns skin and textures there.",
     # prompt
     "refs": "Drop pictures, videos and sounds here. They become ref_1, ref_2, ... in this order. Drag a picture to change the order: the names in your prompt follow.",
     "prompt": "What happens in the video. Call your references by name, like: ref_1 walks into ref_2. What each reference is for gets added for you; press Final prompt to see all of it.",

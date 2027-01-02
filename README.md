@@ -20,7 +20,8 @@ Non-commercial use only, see [License](#license).
 - **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
 - **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts
 - **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
-- **LoRA for the first steps only:** `to_step` on the LoRA node. For example 6 with 8 steps in the Sampler: the last two steps and the second pass run without the LoRA
+- **LoRA for the first steps only:** `to_step` on the LoRA node. For example 6 with 8 steps in the Sampler: the last two steps run without the LoRA
+- **No turbo LoRA in the second pass:** it burns skin and textures there. `second_pass` on the LoRA node turns a LoRA on for it, good for one that brings a style or a person
 - **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
 - **Live preview:** **MAGI-2 Live Preview** shows the film after every step, as a small moving picture, with the time of each step. For a sharp picture put [taew2_2.safetensors](https://huggingface.co/lightx2v/Autoencoders/resolve/main/taew2_2.safetensors) (23 MB) into `ComfyUI/models/vae_approx`. Without it you get rough colors.
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film

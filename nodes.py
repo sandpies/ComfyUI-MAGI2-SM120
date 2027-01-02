@@ -295,6 +295,7 @@ class Lora(NamedTuple):
     skip_layers: str = "none"
     from_step: int = 1
     to_step: int = 0  # the last step with it, 0 = the last one of the film
+    second_pass: bool = False  # also on while the second pass finishes the film: a turbo burns the textures there
 
 
 class EngineHandle:
@@ -356,12 +357,13 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
                 v3.String.Input("skip_layers", default="auto", optional=True),
                 v3.Int.Input("from_step", default=1, min=1, max=50, optional=True),
                 v3.Int.Input("to_step", default=0, min=0, max=50, optional=True),
+                v3.Boolean.Input("second_pass", default=False, optional=True),
             ],
             outputs=[ENGINE.Output("engine", display_name="engine")],
         ))
 
     @classmethod
-    def execute(cls, engine, lora: str, strength: float, skip_layers: str = "auto", from_step: int = 1, to_step: int = 0):
+    def execute(cls, engine, lora: str, strength: float, skip_layers: str = "auto", from_step: int = 1, to_step: int = 0, second_pass: bool = False):
         if engine.lora:
             raise ValueError("One LoRA at a time: clear lora_path in the loader, or use a single LoRA node.")
         path = _lora_files().get(lora)
@@ -371,7 +373,7 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
             return v3.NodeOutput(engine)
         if 0 < to_step < from_step:
             raise ValueError(f"The LoRA starts at step {from_step} but already ends at step {to_step}. Set to_step to 0 to keep it on until the end.")
-        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step), int(to_step)), engine.watch))
+        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step), int(to_step), bool(second_pass)), engine.watch))
 
 
 def _upscaler_files() -> dict[str, str]:
@@ -1205,7 +1207,7 @@ class _Film:
             ref_prune.trim(seq, self.cond["ref_keep"], sum(a.shape[0] for a in self.cond.get("ref_audios", [])))
         return seq
 
-    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None, others=()):
+    def forward(self, h: int, w: int, bar, skip_v=0.0, skip_a=0.115, skip_row=1, reused=frozenset(), from_noise=True, at=0, frames=None, label=None, others=(), no_lora=False):
         """The engine set up for one film of this size, from its first step. ``reused``: steps that take over the result of the one before.
         ``from_noise`` False: these steps finish a film that is there already, so a LoRA that starts later is on from the first one.
         ``at``: counted as this step of the film (the first ones read more of the picture than the later ones).
@@ -1230,6 +1232,7 @@ class _Film:
         bank, lora_from = engine.lora_bank, self.handle.lora.from_step - 1 if self.handle.lora and from_noise else 0
         lora_to = self.handle.lora.to_step if self.handle.lora else 0
         lora_to = math.inf if not 0 < lora_to < self.steps else lora_to if from_noise else 0  # a LoRA that ends early does not come back to finish the film
+        lora_to = 0 if no_lora else lora_to
         if lora_from >= self.steps and from_noise and bank:
             raise ValueError(f"The LoRA starts at step {lora_from + 1}, but there are only {self.steps} steps.")
 
@@ -1281,8 +1284,9 @@ class _Film:
         """The small film at full size: sized up in latents, then its last steps once more at full size. The sound stays as it is."""
         upscaler, steps, denoise = how[:3]
         parts = film_chunks.plan(self.T, self.fps, how.chunk_seconds, how.overlap_seconds) if how.chunking else [(0, self.T)]
-        cut = [parts] if len(parts) > 1 else []
-        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler), latent_up.VERSION, *cut], 8)}"
+        cut, lora = [parts] if len(parts) > 1 else [], self.handle.lora
+        bare = lora is not None and not lora.second_pass
+        name = f"{name}.second_{drafts.digest([self.H, self.W, steps, denoise, os.path.basename(upscaler), os.path.getsize(upscaler), latent_up.VERSION, *cut, *(['no LoRA'] if bare else [])], 8)}"
         got = self.store.load(name, "video")
         if got is not None:
             print("[magi2-2nd-pass] kept from before", flush=True)
@@ -1290,6 +1294,8 @@ class _Film:
             return got["video"]
         gwin_paths(self.handle.settings)
         _free_gpu()
+        if lora:
+            print(f"[magi2-2nd-pass] LoRA {'off' if bare else 'as set on its node'} here", flush=True)
         t0 = time.perf_counter()
         base = latent_up.sized_up(video, self.H, self.W, upscaler, os.path.join(gwin.C_ROOT, "vae", "Wan2.2_VAE.pth"), self.dev,
                                   comfy.model_management.throw_exception_if_processing_interrupted)
@@ -1298,10 +1304,10 @@ class _Film:
             bar.total += steps * (len(parts) - 1)
             print(f"[magi2-2nd-pass] {len(parts)} chunks of {(4 * parts[0][1] - 3) / self.fps:.1f} s, blended after every step", flush=True)
             forward = film_chunks.together(parts, [
-                self.forward(self.H, self.W, bar, from_noise=False, at=5, frames=p, label=lambda i, k=k: f"2nd pass {i + 1}/{steps}, chunk {k + 1}/{len(parts)}")
+                self.forward(self.H, self.W, bar, from_noise=False, at=5, no_lora=bare, frames=p, label=lambda i, k=k: f"2nd pass {i + 1}/{steps}, chunk {k + 1}/{len(parts)}")
                 for k, p in enumerate(parts)])
         else:
-            forward = self.forward(self.H, self.W, bar, from_noise=False, at=5, label=lambda i: f"2nd pass {i + 1}/{steps}")
+            forward = self.forward(self.H, self.W, bar, from_noise=False, at=5, no_lora=bare, label=lambda i: f"2nd pass {i + 1}/{steps}")
         noise = sample_noise((1, 48, self.T, self.H, self.W), seed=seed, stream="light_video", device=self.dev)[0].float()
         hiss = sample_noise((1, self.A, 64), seed=seed, stream="light_audio", device=self.dev)[0].float()
         video = ts_core.second_pass(forward, base, noise, audio.to(self.dev).float(), hiss, steps, denoise)
