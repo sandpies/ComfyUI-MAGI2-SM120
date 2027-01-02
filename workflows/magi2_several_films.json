@@ -1,8 +1,8 @@
 {
   "id": "bb850f7f-c652-4842-b7a5-9a8df1e4d750",
   "revision": 0,
-  "last_node_id": 10,
-  "last_link_id": 11,
+  "last_node_id": 11,
+  "last_link_id": 12,
   "nodes": [
     {
       "id": 1,
@@ -85,7 +85,7 @@
           "name": "engine",
           "type": "MAGI2_ENGINE",
           "links": [
-            1
+            12
           ]
         }
       ],
@@ -135,7 +135,7 @@
       "id": 3,
       "type": "Magi2SM120Sampler",
       "pos": [
-        1000,
+        1460,
         400
       ],
       "size": [
@@ -238,7 +238,7 @@
       "id": 4,
       "type": "CreateVideo",
       "pos": [
-        1380,
+        1840,
         400
       ],
       "size": [
@@ -305,7 +305,7 @@
       "id": 5,
       "type": "SaveVideo",
       "pos": [
-        1380,
+        1840,
         660
       ],
       "size": [
@@ -358,7 +358,7 @@
         40
       ],
       "size": [
-        1760,
+        2220,
         150
       ],
       "flags": {},
@@ -494,7 +494,7 @@
       "id": 10,
       "type": "CreateList",
       "pos": [
-        1000,
+        1460,
         250
       ],
       "size": [
@@ -543,12 +543,51 @@
           ]
         }
       ]
+    },
+    {
+      "id": 11,
+      "type": "Magi2SM120Preview",
+      "pos": [
+        1000,
+        250
+      ],
+      "size": [
+        420,
+        520
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "Magi2SM120Preview"
+      },
+      "widgets_values": [
+        "auto",
+        512,
+        8
+      ]
     }
   ],
   "links": [
     [
       1,
-      2,
+      11,
       0,
       3,
       0,
@@ -617,6 +656,14 @@
       3,
       1,
       "MAGI2_COND"
+    ],
+    [
+      12,
+      2,
+      0,
+      11,
+      0,
+      "MAGI2_ENGINE"
     ]
   ],
   "groups": [],

@@ -22,6 +22,7 @@ Non-commercial use only, see [License](#license).
 - **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
 - **LoRA for the first steps only:** `to_step` on the LoRA node. For example 6 with 8 steps in the Sampler: the last two steps and the second pass run without the LoRA
 - **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
+- **Live preview:** **MAGI-2 Live Preview** shows the film after every step, as a small moving picture, with the time of each step. For a sharp picture put [taew2_2.safetensors](https://huggingface.co/lightx2v/Autoencoders/resolve/main/taew2_2.safetensors) (23 MB) into `ComfyUI/models/vae_approx`. Without it you get rough colors.
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
 
 <details><summary>New on January 1</summary>
@@ -197,6 +198,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 | **Encode Prompt/Ref (wired)** | The same, for pictures that come from other nodes |
 | **Load Cached Cond** | Uses an encoded prompt again |
 | **LoRA** | Adds a LoRA from `ComfyUI/models/loras` (with `magi` in its name) |
+| **MAGI-2 Live Preview** | Shows the film while it is drawn. Put it between the model (or the LoRA) and the sampler; it changes nothing in the film |
 | **Latent Upscaler (2nd pass)** | Wire it into the Sampler: the film is drawn small, sized up in latents, then its last steps are drawn again at 720p. Steps, denoise, first pass size, chunking and color matching are on the node. Needs a file in `ComfyUI/models/latent_upscale_models` (see [the second pass](#second-pass)) |
 | **Two-Stage Sampler** | Small steps first, then full size. Kept for older workflows; use **Sampler** for new films |
 | **Drafts** and **Finish Draft** | Draw several, finish one |

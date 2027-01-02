@@ -66,7 +66,7 @@
      "name": "engine",
      "type": "MAGI2_ENGINE",
      "links": [
-      1
+      7
      ]
     }
    ],
@@ -97,7 +97,7 @@
    "id": 3,
    "type": "Magi2SM120Sampler",
    "pos": [
-    1000,
+    1460,
     250
    ],
    "size": [
@@ -174,7 +174,7 @@
    "id": 4,
    "type": "CreateVideo",
    "pos": [
-    1380,
+    1840,
     250
    ],
    "size": [
@@ -228,7 +228,7 @@
    "id": 5,
    "type": "SaveVideo",
    "pos": [
-    1380,
+    1840,
     510
    ],
    "size": [
@@ -266,7 +266,7 @@
     40
    ],
    "size": [
-    1760,
+    2220,
     150
    ],
    "flags": {},
@@ -283,12 +283,51 @@
    ],
    "color": "#2f3338",
    "bgcolor": "#1d2024"
+  },
+  {
+   "id": 7,
+   "type": "Magi2SM120Preview",
+   "pos": [
+    1000,
+    250
+   ],
+   "size": [
+    420,
+    520
+   ],
+   "flags": {},
+   "order": 7,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "engine",
+     "type": "MAGI2_ENGINE",
+     "link": 7
+    }
+   ],
+   "outputs": [
+    {
+     "name": "engine",
+     "type": "MAGI2_ENGINE",
+     "links": [
+      1
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "Magi2SM120Preview"
+   },
+   "widgets_values": [
+    "auto",
+    512,
+    8
+   ]
   }
  ],
  "links": [
   [
    1,
-   2,
+   7,
    0,
    3,
    0,
@@ -333,6 +372,14 @@
    5,
    0,
    "VIDEO"
+  ],
+  [
+   7,
+   2,
+   0,
+   7,
+   0,
+   "MAGI2_ENGINE"
   ]
  ],
  "groups": [],

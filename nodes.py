@@ -34,7 +34,7 @@ from comfy_api.latest import ComfyExtension, io as v3
 from comfy_execution.graph_utils import ExecutionBlocker
 from server import PromptServer
 
-from . import drafts, even_motion as evenly, omni_refs, pick_paths, ref_prune, scribe, step_plan as plans, tooltips
+from . import drafts, even_motion as evenly, omni_refs, pick_paths, preview, ref_prune, scribe, step_plan as plans, tooltips
 
 import generate_magi2_win as gwin
 import magi2_refiner as refiner_core
@@ -301,8 +301,8 @@ class EngineHandle:
     """The loader's settings plus the LoRA this wire asks for. The model itself loads when sampling starts: the text
     encoder and the video model never sit in RAM together, and a bypassed LoRA node leaves nothing behind."""
 
-    def __init__(self, settings: dict, lora=None):
-        self.settings, self.lora = settings, lora
+    def __init__(self, settings: dict, lora=None, watch=None):
+        self.settings, self.lora, self.watch = settings, lora, watch  # watch: the Live Preview node on this wire
 
     def ready(self, tokens: int = 0):
         _WORKER["thread"] = threading.get_ident()
@@ -371,7 +371,7 @@ class Magi2SM120LoraLoader(v3.ComfyNode):
             return v3.NodeOutput(engine)
         if 0 < to_step < from_step:
             raise ValueError(f"The LoRA starts at step {from_step} but already ends at step {to_step}. Set to_step to 0 to keep it on until the end.")
-        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step), int(to_step))))
+        return v3.NodeOutput(EngineHandle(engine.settings, Lora(path, round(float(strength), 4), skip_layers.strip().lower(), int(from_step), int(to_step)), engine.watch))
 
 
 def _upscaler_files() -> dict[str, str]:
@@ -1233,6 +1233,8 @@ class _Film:
         if lora_from >= self.steps and from_noise and bank:
             raise ValueError(f"The LoRA starts at step {lora_from + 1}, but there are only {self.steps} steps.")
 
+        steps = preview.Steps(self.handle.watch, self.fps) if self.handle.watch else None
+
         def step(video, tv, audio, ta):
             nonlocal count, out
             if frames:
@@ -1249,6 +1251,9 @@ class _Film:
                         out = tuple(torch.stack(part) for part in zip(*made))
                     else:
                         out = seq.forward(engine, video, torch.full((seq.grid[0],), tv), audio, audio_t=ta)
+                if steps:
+                    words = label(count) if label else f"Step {count + 1} of {self.steps}"
+                    steps.show(video if others else [video], out[0] if others else [out[0]], tv, words + (", one part of the film" if frames else ""), (bar.current + len(seqs)) / max(bar.total, 1))
             count += 1
             bar.update(len(seqs))  # also where Cancel stops: no read or copy is under way between two steps
             return out
@@ -1543,6 +1548,33 @@ class Magi2SM120FinishDraft(v3.ComfyNode):
         return draft["film"].finish(draft["draft"], bar, full_steps, start_t, full_shift, hold, hold_sigma, wan_vae_path, out_mp4, decoder)
 
 
+class Magi2SM120Preview(v3.ComfyNode):
+    """Shows the film while it is drawn. Sits on the engine wire before a sampler; the film itself stays the same."""
+
+    @classmethod
+    def define_schema(cls):
+        return tooltips.apply(v3.Schema(
+            node_id="Magi2SM120Preview",
+            display_name="MAGI-2 Live Preview",
+            category="MAGI-2 Tied Experts",
+            inputs=[
+                ENGINE.Input("engine"),
+                v3.Combo.Input("tiny_vae", options=[preview.AUTO, preview.QUICK, *preview.files()], default=preview.AUTO),
+                v3.Int.Input("max_resolution", default=512, min=128, max=1280, step=32),
+                v3.Int.Input("preview_fps", default=8, min=1, max=25),
+            ],
+            outputs=[ENGINE.Output("engine", display_name="engine")],
+            hidden=[v3.Hidden.unique_id],
+        ))
+
+    @classmethod
+    def execute(cls, engine, tiny_vae: str = preview.AUTO, max_resolution: int = 512, preview_fps: int = 8):
+        path = preview.path_of(tiny_vae)
+        if not path and tiny_vae == preview.AUTO:
+            print(f"[magi2-preview] rough colors. For a sharp preview put this file into ComfyUI/models/vae_approx: {preview.GET}", flush=True)
+        return v3.NodeOutput(EngineHandle(engine.settings, engine.lora, preview.Watch(str(cls.hidden.unique_id), path, int(max_resolution), int(preview_fps))))
+
+
 class Magi2TiedExperts(ComfyExtension):
     async def get_node_list(self) -> list[type[v3.ComfyNode]]:
         return NODES
@@ -1558,6 +1590,7 @@ NODES = [
     Magi2SM120TwoStageSampler,
     Magi2SM120DraftBoard,
     Magi2SM120FinishDraft,
+    Magi2SM120Preview,
 ]
 
 

@@ -1,6 +1,6 @@
 {
-  "last_node_id": 8,
-  "last_link_id": 8,
+  "last_node_id": 9,
+  "last_link_id": 9,
   "nodes": [
     {
       "id": 1,
@@ -66,7 +66,7 @@
           "name": "engine",
           "type": "MAGI2_ENGINE",
           "links": [
-            1
+            9
           ]
         }
       ],
@@ -97,7 +97,7 @@
       "id": 3,
       "type": "Magi2SM120Sampler",
       "pos": [
-        1000,
+        1460,
         250
       ],
       "size": [
@@ -181,7 +181,7 @@
       "id": 4,
       "type": "CreateVideo",
       "pos": [
-        1380,
+        1840,
         250
       ],
       "size": [
@@ -235,7 +235,7 @@
       "id": 5,
       "type": "SaveVideo",
       "pos": [
-        1380,
+        1840,
         510
       ],
       "size": [
@@ -273,7 +273,7 @@
         40
       ],
       "size": [
-        1760,
+        2220,
         150
       ],
       "flags": {},
@@ -332,12 +332,51 @@
       "title": "Latent Upscaler · 2nd pass",
       "color": "#5c3f1c",
       "bgcolor": "#33240f"
+    },
+    {
+      "id": 9,
+      "type": "Magi2SM120Preview",
+      "pos": [
+        1000,
+        250
+      ],
+      "size": [
+        420,
+        520
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "engine",
+          "type": "MAGI2_ENGINE",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "Magi2SM120Preview"
+      },
+      "widgets_values": [
+        "auto",
+        512,
+        8
+      ]
     }
   ],
   "links": [
     [
       1,
-      2,
+      9,
       0,
       3,
       0,
@@ -390,6 +429,14 @@
       3,
       2,
       "MAGI2_UPSCALER"
+    ],
+    [
+      9,
+      2,
+      0,
+      9,
+      0,
+      "MAGI2_ENGINE"
     ]
   ],
   "groups": [],

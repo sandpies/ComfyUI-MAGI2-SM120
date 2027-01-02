@@ -75,6 +75,9 @@ FIELDS = {
     "upscaler": "Files from ComfyUI/models/latent_upscale_models that fit MAGI-2 (made for the Wan 2.2 VAE). Press R after adding one.",
     "step_plan": "8 steps (draft): for trying out a scene. Looks at the film 8 times instead of 10, at fixed moments, about a fifth less time. The film turns out a little different, as with another seed. When a lot rushes past sideways (railings, fences, trees), thin things can turn see-through, and now and then a person gets an extra arm. Leave it Off for the real film. Needs 16 steps and no LoRA; more_skips does nothing then. Off: more_skips decides.",
     "even_motion": "For films drawn at 25 fps: takes out the stutter MAGI-2 picked up from its training films. Pictures that come twice go, and NVIDIA's frame generation draws new ones where the movement jumps. The film keeps its length, but can come out at 30 fps, so wire this node's fps into your Save Video node. Needs an RTX card. Films without the stutter stay as they are.",
+    "tiny_vae": "What turns the steps into pictures. auto: the small taew2_2 file if it is in ComfyUI/models/vae_approx, else rough colors. The rough colors need no file.",
+    "max_resolution": "The longer side of the preview in pixels.",
+    "preview_fps": "Pictures per second in the preview. It always plays at the speed of the film. With rough colors there are at most fps / 4.",
     "refiner": "Makes the finished film larger: 540p becomes 1920 x 1088, in one extra step. 25 fps also adds a picture between every two; in fast scenes these can smear. 12.5 fps leaves them out: best for fights and animation. It redraws fine detail, so small faces can change a little. Switch it on for a film you already made and only this part is run.",
     "out_mp4": "Also save an MP4 straight to this path. Leave it empty: the Save Video node already does it.",
 }
@@ -89,6 +92,7 @@ NODES = {
     "Magi2SM120Sampler": "Makes the video in one full-size pass. Use it with the turbo LoRA (6 to 8 steps), or without one at 16 steps. Several prompts or seeds at once: put them in a Create List node. Films of the same size are then drawn together, which is faster than one after the other.",
     "Magi2SM120TwoStageSampler": "Makes a small version first, then redraws it at full size. The fast way without a LoRA.",
     "Magi2SM120DraftBoard": "Makes several small versions first and waits. You play them, pick one, and only that one is made at full size.",
+    "Magi2SM120Preview": "Shows the film while it is drawn: a small moving picture after every step, and the time of each step. Put it between the model (or the LoRA) and the sampler. The film stays the same. Bypass it (Ctrl+B) to go without.",
     "Magi2SM120FinishDraft": "Redraws the draft you picked at full size. The sound is the one you heard in the draft.",
 }
 
