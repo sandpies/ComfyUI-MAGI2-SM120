@@ -4,27 +4,41 @@ Video with sound from **MAGI-2** (482 billion weights) on one **RTX 30, 40 or 50
 
 - **Tied Experts:** our own packed format for the largest part of the model, 133 GB to read per step instead of 261 GB
 - **Text to video**, or up to 50 pictures, 10 videos and 10 sounds as references
+- **Swap the people in a video:** same dance, camera and cuts, with your own characters, see [how](#swap-the-people-in-a-video)
 - **Drafts:** look at several small versions with sound, finish only the one you like
 - **No pip packages:** ComfyUI's own Python has everything
 
-**[Install](#install)** · [Speed](#speed) · [Which cards?](#which-cards) · [Which experts?](#which-experts) · [Workflows](#workflows) · [Good to know](#good-to-know)
+**[Install](#install)** · [Speed](#speed) · [Which cards?](#which-cards) · [Which experts?](#which-experts) · [Workflows](#workflows) · [Swap people](#swap-the-people-in-a-video) · [Good to know](#good-to-know)
 
 Non-commercial use only, see [License](#license).
 
 ## New on January 2, 2027
 
+**Videos and references**
+
+- **Swap the people in a video** with three lines, a sheet for each new person and your video, see [how](#swap-the-people-in-a-video)
+- **Long reference videos cost less:** every picture and video on the board has its own size. New and still experimental: `trim_videos` leaves out the parts of a reference video that do not change, such as sky or sand, and keeps what moves in its right place. Start with `drop 70%`
+- **Character sheets cost less:** `sheet_background` can leave the empty black of a sheet out of the film model, and large sheets no longer run out of memory in the text encoder
+- **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts. With a video it writes the short swap prompt instead
+
+**Faster, and you see what happens**
+
+- **Live preview:** **MAGI-2 Live Preview** shows the film after every step, as a small moving picture, with the time of each step. For a sharp picture put [taew2_2.safetensors](https://huggingface.co/lightx2v/Autoencoders/resolve/main/taew2_2.safetensors) (23 MB) into `ComfyUI/models/vae_approx`. Without it you get rough colors.
+- **Several films in one go:** up to 4 small films share the reading from the SSD: 7.7 s a step for each film instead of 11.0 s, see [several films](#several-films-in-one-go)
 - **720p in less time:** the [second pass](#second-pass) draws the film small, sizes it up in latents and finishes it at 720p. 5 seconds at 25 fps take **5 min 17 s** instead of 7 min 26 s
 - **Long films at 720p:** the second pass works in chunks that overlap, and every frame keeps the brightness and color of the small film
+
+**Cleaner pictures**
+
+- **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
+- **No turbo LoRA in the second pass:** it burns skin and textures there. `second_pass` on the LoRA node turns a LoRA on for it, good for one that brings a style or a person
 - **Black stays black:** the upscaler could draw glittering patches into a completely black picture. These are now caught
-- **Character sheets cost less:** `sheet_background` can leave the empty black of a sheet out of the film model, and large sheets no longer run out of memory in the text encoder
-- **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
-- **Enhance** writes out both hands and joins the steps, so the film has fewer extra arms and sudden cuts
+
+**For experts**
+
 - **LoRA node:** `skip_layers` and `from_step`. The DMD2 turbo LoRAs now leave layers 0 and 1 alone by themselves (`auto`), where they spoiled the picture. `none` works as before
 - **LoRA for the first steps only:** `to_step` on the LoRA node. For example 6 with 8 steps in the Sampler: the last two steps run without the LoRA
-- **No turbo LoRA in the second pass:** it burns skin and textures there. `second_pass` on the LoRA node turns a LoRA on for it, good for one that brings a style or a person
-- **Even movement at 25 fps:** MAGI-2 learned a stutter from its training films, such as one picture a second that comes twice. `even_motion` on the **Sampler** takes it out, see [Good to know](#good-to-know)
-- **Live preview:** **MAGI-2 Live Preview** shows the film after every step, as a small moving picture, with the time of each step. For a sharp picture put [taew2_2.safetensors](https://huggingface.co/lightx2v/Autoencoders/resolve/main/taew2_2.safetensors) (23 MB) into `ComfyUI/models/vae_approx`. Without it you get rough colors.
-- **Long reference videos cost less:** every picture and video on the board has its own size. New and still experimental: `trim_videos` leaves out the parts of a reference video that do not change, such as sky or sand, and keeps what moves in its right place. Start with `drop 70%`
+- **Decoding:** the full Wan 2.2 decoder needs half the memory, and goes on in smaller tiles when the card is full
 - **`step_plan`, 8 steps (draft):** a quicker look at a scene without a LoRA. Not for the real film
 
 <details><summary>New on January 1</summary>
@@ -208,7 +222,7 @@ The turbo LoRA is not included. To use it, put the **LoRA** node between **Loade
 
 ### Swap the people in a video
 
-Three lines are enough. On **Omni Prompt + References**, add a sheet for each new person as `Character`, then the video as `Motion`. The numbers follow the order on the board:
+Three lines are enough, and **Enhance** can write them from a rough idea. On **Omni Prompt + References**, add a sheet for each new person as `Character`, then the video as `Motion`. The numbers follow the order on the board:
 
 ```text
 The same video as ref_3, with the same dance, camera moves, cuts and beach.
